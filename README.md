@@ -74,8 +74,8 @@ the tray. Left-click the icon, pick a device, done. No window, no clutter, nothi
 
 ### Install
 
-1. Download `VirtualHereTray-Setup-1.0.13.exe` from the
-   [1.0.13 release](https://github.com/hello-world-dot-c/VirtualHereTray/releases/tag/v1.0.13) and run it. It installs for
+1. Download `VirtualHereTray-Setup-<version>.exe` from the
+   [latest release](https://github.com/hello-world-dot-c/VirtualHereTray/releases/latest) and run it. It installs for
    the current user only: no administrator rights, nothing outside your profile.
 2. Pick *Start VirtualHereTray when I sign in* if you want it always available, and launch it.
 3. If Windows hides the new icon in the overflow area, drag it onto the taskbar.

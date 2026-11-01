@@ -2,7 +2,7 @@
 ; Build with installer\build.ps1, or compile this file with Inno Setup 6 after publishing to ..\dist.
 
 #define AppName "VirtualHereTray"
-#define AppVersion "1.0.13"
+#define AppVersion "1.0.14"
 #define AppExe "VirtualHereTray.exe"
 
 [Setup]

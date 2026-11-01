@@ -21,6 +21,10 @@ public sealed class ManagerForm : DpiForm
     private bool _forceClose;
     private int _treeDpi;
     private bool _rebuilding, _rebuildAgain;
+    // Nodes the user collapsed by hand (by node name). Everything else is shown expanded, including servers and devices
+    // that appear later, so a server that had no devices does not come back as a collapsed "+" node. Kept in memory
+    // only: it lives as long as the app runs and is not saved across restarts.
+    private readonly HashSet<string> _collapsedByUser = new();
 
     public ManagerForm(Controller c)
     {
@@ -33,6 +37,8 @@ public sealed class ManagerForm : DpiForm
         // WinForms may rescale ItemHeight when the handle is created. Only the row height is re-set there: rebuilding
         // nodes or swapping the image list inside HandleCreated made the tree show its root twice.
         _tree.HandleCreated += (_, _) => SetRowHeight();
+        _tree.AfterCollapse += (_, e) => { if (!_rebuilding && e.Node != null) _collapsedByUser.Add(e.Node.Name); };
+        _tree.AfterExpand += (_, e) => { if (!_rebuilding && e.Node != null) _collapsedByUser.Remove(e.Node.Name); };
         _tree.NodeMouseDoubleClick += async (_, e) =>
         {
             if (e.Node?.Tag is VhDevice d) { e.Node.Expand(); await _c.ToggleDeviceAsync(d); }
@@ -167,9 +173,7 @@ public sealed class ManagerForm : DpiForm
 
     private void RebuildCore()
     {
-        var expanded = new HashSet<string>(_tree.Nodes.Cast<TreeNode>().SelectMany(Flatten).Where(n => n.IsExpanded).Select(n => n.Name));
         var selected = _tree.SelectedNode?.Name;
-        bool firstBuild = _tree.Nodes.Count == 0;
 
         _tree.BeginUpdate();
         _tree.Nodes.Clear();
@@ -200,8 +204,7 @@ public sealed class ManagerForm : DpiForm
         _tree.Nodes.Add(root);
 
         foreach (var n in Flatten(root))
-            if (firstBuild || expanded.Contains(n.Name)) n.Expand();
-        root.Expand();
+            if (!_collapsedByUser.Contains(n.Name)) n.Expand();
         if (selected != null && _tree.Nodes.Find(selected, true).FirstOrDefault() is { } sel) _tree.SelectedNode = sel;
         else _tree.SelectedNode = root;
         _tree.EndUpdate();

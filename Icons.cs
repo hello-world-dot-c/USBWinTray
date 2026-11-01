@@ -164,6 +164,9 @@ public static class Icons
         var bmp = new Bitmap(s, s);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        // Without this GDI+ puts pixel centres on the integer coordinates, so a shape starting at 0 covers only half of
+        // the first pixel column (blurry left edge, a visibly smaller icon) and everything sits half a pixel off-centre.
+        g.PixelOffsetMode = PixelOffsetMode.Half;
         var bg = kind switch
         {
             TrayKind.Offline => Color.FromArgb(120, 120, 120),

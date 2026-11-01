@@ -10,6 +10,8 @@ public sealed class TrayApp : ApplicationContext
     private readonly ContextMenuStrip _menu = new() { ShowImageMargin = true };
     private const string ProjectUrl = "https://github.com/hello-world-dot-c/VirtualHereTray";
     private ManagerForm? _manager;
+    private string _builtSig = "";          // structure of the menu as built (servers, devices), see RefreshOpenMenu
+    private Font _bold = SystemFonts.MenuFont ?? SystemFonts.DefaultFont;
 
     public TrayApp()
     {
@@ -32,7 +34,7 @@ public sealed class TrayApp : ApplicationContext
         SystemEvents.UserPreferenceChanged += OnDisplayChanged;
         Icons.DpiChanged += OnDpiChanged;
 
-        _c.Changed += UpdateTray;
+        _c.Changed += OnStateChanged;
         _c.Notify += (title, text, error) =>
             _tray.ShowBalloonTip(5000, title, text, error ? ToolTipIcon.Warning : ToolTipIcon.Info);
         _c.Start();
@@ -117,10 +119,12 @@ public sealed class TrayApp : ApplicationContext
     {
         _menu.Items.Clear();
         var st = _c.State;
+        _builtSig = StructureSignature(st);
+        _bold = new Font(_menu.Font, FontStyle.Bold);
 
         // Title: program name and version, greyed and bold. It is a link: hovering shows a tooltip, clicking opens the
         // GitHub page in the default browser (the item must stay enabled for either to work).
-        var bold = new Font(_menu.Font, FontStyle.Bold);
+        var bold = _bold;
         var version = (System.Reflection.Assembly.GetExecutingAssembly()
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .FirstOrDefault() as System.Reflection.AssemblyInformationalVersionAttribute)?.InformationalVersion ?? "";
@@ -155,12 +159,8 @@ public sealed class TrayApp : ApplicationContext
             {
                 if (!first) _menu.Items.Add(new ToolStripSeparator());
                 first = false;
-                var header = new ToolStripMenuItem(s.Name + (s.Connected ? "" : " (not connected)"))
-                {
-                    Image = Icons.Server(s.Connected),
-                    Font = new Font(_menu.Font, FontStyle.Bold),
-                };
-                header.DropDownItems.AddRange(Menus.Server(_c, s));
+                var header = new ToolStripMenuItem { Tag = "s:" + s.Serial };
+                ApplyServer(header, s);
                 _menu.Items.Add(header);
 
                 if (s.MaxDevices == 1)
@@ -175,7 +175,7 @@ public sealed class TrayApp : ApplicationContext
         mgr.Click += (_, _) => ShowManager();
         _menu.Items.Add(mgr);
 
-        var tools = new ToolStripMenuItem("Tools");
+        var tools = new ToolStripMenuItem("Tools") { Tag = "tools" };
         tools.DropDownItems.AddRange(Menus.Tools(_c));
         _menu.Items.Add(tools);
 
@@ -194,19 +194,82 @@ public sealed class TrayApp : ApplicationContext
 
     private ToolStripMenuItem DeviceItem(VhDevice d)
     {
+        var mi = new ToolStripMenuItem { Tag = "d:" + d.Address };
+        ApplyDevice(mi, d);
+        return mi;
+    }
+
+    /// <summary>Sets everything of a server header that depends on state (text, dot, pop-out menu).</summary>
+    private void ApplyServer(ToolStripMenuItem header, VhServer s)
+    {
+        header.Text = s.Name + (s.Connected ? "" : " (not connected)");
+        header.Image = Icons.Server(s.Connected);
+        header.Font = _bold;
+        header.DropDownItems.Clear();
+        header.DropDownItems.AddRange(Menus.Server(_c, s));
+    }
+
+    /// <summary>Sets everything of a device item that depends on state (text, dot, weight, pop-out menu).</summary>
+    private void ApplyDevice(ToolStripMenuItem mi, VhDevice d)
+    {
         var text = d.DisplayName;
         if (!string.IsNullOrEmpty(d.ComPort)) text += $" ({d.ComPort})";
         if (d.State == DeviceState.InUseByOther)
             text += $" ({d.InUseByText})";
         if (d.AutoUseEnabled) text += " ★";
 
-        var mi = new ToolStripMenuItem(text)
-        {
-            Image = Icons.Device(d),
-            Font = d.InUseByMe ? new Font(_menu.Font, FontStyle.Bold) : _menu.Font,
-        };
+        mi.Text = text;
+        mi.Image = Icons.Device(d);
+        mi.Font = d.InUseByMe ? _bold : _menu.Font;
+        mi.DropDownItems.Clear();
         mi.DropDownItems.AddRange(Menus.Device(_c, d));
-        return mi;
+    }
+
+    // ---- keeping an open menu current ------------------------------------------------------
+
+    private void OnStateChanged()
+    {
+        UpdateTray();
+        if (_menu.Visible) RefreshOpenMenu();
+    }
+
+    /// <summary>What decides the menu's layout: which servers and devices exist (not their state).</summary>
+    private static string StructureSignature(VhState? st) =>
+        st == null ? "<down>" : string.Join("|", st.Servers.Select(s =>
+            $"{s.Serial}/{s.Name}/{s.Connected}/{s.MaxDevices == 1}/" + string.Join(",", s.Devices.Select(d => d.Address))));
+
+    /// <summary>
+    /// The state changed while the menu is open. If only the state of existing servers and devices differs (the usual
+    /// case: a device was taken, released or renamed) their items are updated in place, so nothing closes or jumps.
+    /// If servers or devices appeared or vanished the menu is rebuilt; that closes any open pop-out, which is acceptable
+    /// because it is rare. The pop-up opens upwards from the tray, so a rebuilt, taller menu keeps its bottom edge.
+    /// </summary>
+    private void RefreshOpenMenu()
+    {
+        var st = _c.State;
+        if (StructureSignature(st) != _builtSig)
+        {
+            var wa = Screen.FromControl(_menu).WorkingArea;
+            int bottom = _menu.Bottom, top = _menu.Top;
+            bool bottomAnchored = bottom >= wa.Bottom - Icons.Px(80);
+            foreach (ToolStripItem item in _menu.Items) (item as ToolStripMenuItem)?.HideDropDown();   // no orphaned pop-outs
+            BuildMenu();
+            _menu.PerformLayout();
+            var size = _menu.GetPreferredSize(Size.Empty);
+            int newTop = bottomAnchored ? bottom - size.Height : top;
+            newTop = Math.Max(wa.Top, Math.Min(newTop, wa.Bottom - size.Height));
+            _menu.Location = new Point(_menu.Left, newTop);
+            return;
+        }
+        if (st == null) return;
+        _bold = new Font(_menu.Font, FontStyle.Bold);
+        foreach (ToolStripItem item in _menu.Items)
+        {
+            if (item is not ToolStripMenuItem { Tag: string tag } mi) continue;
+            if (tag.StartsWith("s:") && st.Servers.FirstOrDefault(x => "s:" + x.Serial == tag) is { } server) ApplyServer(mi, server);
+            else if (tag.StartsWith("d:") && st.AllDevices.FirstOrDefault(x => "d:" + x.Address == tag) is { } device) ApplyDevice(mi, device);
+            else if (tag == "tools") { mi.DropDownItems.Clear(); mi.DropDownItems.AddRange(Menus.Tools(_c)); }
+        }
     }
 
     // ---- misc ----------------------------------------------------------------------------
