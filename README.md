@@ -29,6 +29,14 @@ the tray. Left-click the icon, pick a device, done. No window, no clutter, nothi
   server), device and server info, rename, auto-find, reverse lookup, manual servers, licences, "stop using all", and more.
 - **Plays well with shared hardware.** Devices held by a colleague show *In use by Alex at LAB-PC*, with a
   *Disconnect from user…* action, just like the original.
+- **Your own USB tree too (optional).** Switch on *Tools → Show local USB in Device Manager* in the tray menu and the
+  Device Manager gets a collapsed *Local PC* branch at the top with this computer's USB root hubs, hubs and devices (names, IDs, COM
+  ports), plus *Properties…*, device info, copy-ID and *Safely remove…*, and an *All device info (table)…* for the
+  whole PC or for any hub (every device below it, hubs left out), without administrator rights.
+- **A device log.** The Device Manager shows the tree on top and a log of everything that changes below it: servers, hubs
+  and devices appearing or disappearing, devices being taken or released. Drag the bar between the two to give the log
+  more or less room. Double-click a line (or use its context menu) to jump to that item in the tree, if it is still
+  there. The log is kept in memory only, not across restarts; it keeps filling while the window is closed.
 - **Use or release a whole server at once**, and see every device of a server in one sortable table you can copy
   straight into a spreadsheet.
 - **Invisible backend.** The original VirtualHere client keeps doing the heavy lifting, but runs on a hidden desktop:
@@ -49,11 +57,15 @@ the tray. Left-click the icon, pick a device, done. No window, no clutter, nothi
     </td>
     <td align="center" width="50%">
       <img src="docs/images/device-manager.png" alt="Device Manager window"><br>
-      <sub>The Device Manager: servers and devices at a glance</sub>
+      <sub>The Device Manager: the server tree on top, the device log below</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" colspan="2">
+    <td align="center" width="50%">
+      <img src="docs/images/device-manager-local-pc.png" alt="Device Manager with the Local PC branch"><br>
+      <sub>Optional <i>Local PC</i> branch with this computer's hubs and devices; a log line led here</sub>
+    </td>
+    <td align="center" width="50%">
       <img src="docs/images/device-table.png" alt="All devices of a server in one table"><br>
       <sub>All devices of a server in one table (copy it with one click)</sub>
     </td>
@@ -95,8 +107,10 @@ background. If yours lives somewhere unusual, use *Set VirtualHere client locati
 | Use every free device of a server | Click the server → *Use all devices on this server* |
 | See details of all devices | Server menu → *All device info (table)…* |
 | Take a device from someone else | Device menu → *Disconnect from user…* (asks first) |
-| Change global options | Tray menu → *Tools* (auto-find, reverse lookup, manual servers, licences, …) |
-| Get the classic tree view | Double-click the tray icon, or *Open device manager…* |
+| Change global options | Tray menu → *Tools* (auto-find, reverse lookup, manual servers, licences, …); in the Device Manager, right-click *USB Servers* for the same list |
+| Get the classic tree view | Double-click the tray icon, or tray menu → *Device Manager…* |
+| See what changed (devices or servers coming and going, devices taken or released) | The log in the lower part of the Device Manager; double-click a line to select its item in the tree, right-click for *Show in tree*, *Copy* and *Clear log* |
+| See this PC's own USB hubs and devices | Tray menu → *Tools → Show local USB in Device Manager*, then expand *Local PC* at the top of the Device Manager (right-click a device for Properties, info, copy ID, *Safely remove…*; right-click *Local PC* or a hub for *All device info (table)…*) |
 | Peek at the original client window | *Tools → Show original VirtualHere window* |
 
 Tray icon colour: **grey** no server connected · **blue** connected · **green** at least one device in use.
@@ -117,6 +131,11 @@ USB driver; this app drives it through [the client's documented IPC channel](htt
 `vhui64.exe -t "<command>"`). It polls the full client state every two seconds, only redraws what changed, and sends
 commands such as `USE`, `STOP USING` or `AUTO USE DEVICE`. If the client is not running it is started on a private,
 never-displayed Windows desktop, so none of its windows or dialogs ever reach your screen.
+
+The optional *Local PC* branch reads the PC's own USB tree from Windows (the CfgMgr32 device-tree API: no driver, no
+administrator rights). Windows tells the app when devices arrive or leave, so the tree updates by itself. Devices you
+attach through VirtualHere appear under VirtualHere's virtual host controller; that controller is left out, because those
+devices are already listed under their server.
 
 ## Build
 
@@ -142,11 +161,14 @@ The installer ends up in `installer\output\`. The publish step is framework-depe
 | `Menus.cs` | device, server and tools menus (shared by tray and windows) |
 | `ManagerForm.cs`, `DeviceTableWindow.cs` | the Device Manager and the device table |
 | `DpiForm.cs`, `Dialogs.cs`, `Icons.cs`, `MenuRenderer.cs` | DPI-aware windows, dialogs, icons and menu drawing |
+| `DeviceLog.cs` | the in-memory log of server, hub and device changes shown in the Device Manager |
+| `LocalUsb.cs` | the optional Local PC branch: reads this computer's USB hubs and devices |
 | `DemoData.cs` | the made-up data behind `--demo` |
 | `installer/` | Inno Setup script, build script, icon generator |
 
 ## Notes
 
+- The Device Manager and the device tables remember where you put them, how big they are, the log splitter, column widths and sort order, across closing and re-opening them. This is kept in memory only: a restart of the app starts from the defaults again.
 - Settings live in `%APPDATA%\VirtualHereTray\settings.json`; the last unexpected error is written to `last-error.txt`
   next to it.
 - Uninstalling removes VirtualHereTray only. The VirtualHere client it started keeps running, so your connected devices

@@ -89,6 +89,8 @@ public static class Menus
             Item("Reverse lookup", () => c.RunAsync(x => x.ToggleReverseAsync(), "Reverse lookup"), st?.ReverseLookup == true, online),
             Item("Reverse SSL lookup", () => c.RunAsync(x => x.ToggleSslReverseAsync(), "Reverse SSL lookup"), st?.ReverseSslLookup == true, online),
             new ToolStripSeparator(),
+            Item("Show local USB in Device Manager", () => c.SetShowLocalUsbAsync(!c.Settings.ShowLocalUsb), c.Settings.ShowLocalUsb),
+            new ToolStripSeparator(),
             Item("Specify servers…", () => Dialogs.HubsAsync(c), enabled: online),
             Item("Licenses…", () => Dialogs.LicensesAsync(c), enabled: online),
             Item("Clear all auto-use settings", () => c.RunAsync(x => x.AutoUseClearAllAsync(), "Auto-use"), enabled: online),
@@ -102,5 +104,55 @@ public static class Menus
                     await c.ShutdownClientAsync();
             }, enabled: online),
         };
+    }
+
+    // ---- the PC's own USB tree (Device Manager, "Local PC") ----------------------------------------------------
+
+    /// <summary>The "Local PC" node itself.</summary>
+    public static ToolStripItem[] LocalPc(Controller c, Action refresh, Func<IReadOnlyList<LocalUsbNode>> roots) => new ToolStripItem[]
+    {
+        Item("All device info (table)…", () => { Dialogs.LocalDeviceTable("Local PC", roots()); return Task.CompletedTask; },
+            enabled: LocalUsb.DevicesBelow(roots()).Any()),
+        new ToolStripSeparator(),
+        Item("Refresh", () => { refresh(); return Task.CompletedTask; }),
+        new ToolStripSeparator(),
+        Item("Hide local USB in Device Manager", () => c.SetShowLocalUsbAsync(false)),
+    };
+
+    /// <summary>A root hub, hub or device of the local tree. Only things Windows allows without administrator rights.</summary>
+    public static ToolStripItem[] LocalDevice(Controller c, LocalUsbNode n)
+    {
+        var items = new List<ToolStripItem>();
+        if (n.Kind != LocalKind.Device)       // root hubs and hubs: one table with every device below them
+        {
+            items.Add(Item("All device info (table)…", () => { Dialogs.LocalDeviceTable(n.Name, new[] { n }); return Task.CompletedTask; },
+                enabled: LocalUsb.DevicesBelow(n.Children).Any()));
+            items.Add(new ToolStripSeparator());
+        }
+        items.AddRange(new ToolStripItem[]
+        {
+            Item("Properties…", () => { LocalUsb.ShowProperties(n.InstanceId); return Task.CompletedTask; }),
+            Item("Device info…", () => { Dialogs.Text(n.Name, LocalUsb.InfoText(n)); return Task.CompletedTask; }),
+            new ToolStripSeparator(),
+        });
+        if (n.Kind != LocalKind.RootHub && n.VidPid.Length > 0)
+            items.Add(Item("Copy VID:PID", () => { Clipboard.SetText(n.VidPid); return Task.CompletedTask; }));
+        items.Add(Item("Copy instance ID", () => { Clipboard.SetText(n.InstanceId); return Task.CompletedTask; }));
+        if (n.HardwareId.Length > 0)
+            items.Add(Item("Copy hardware ID", () => { Clipboard.SetText(n.HardwareId); return Task.CompletedTask; }));
+        if (n.Kind == LocalKind.Device)
+        {
+            items.Add(new ToolStripSeparator());
+            items.Add(Item("Safely remove…", () =>
+            {
+                if (Dialogs.Message($"Ask Windows to safely remove \"{n.Name}\"?\n\nThe device is disconnected from this PC until it is plugged in again.",
+                        "Safely remove", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return Task.CompletedTask;
+                var error = LocalUsb.Eject(n.InstanceId);
+                if (error.Length > 0) Dialogs.Message(error, "Safely remove", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return Task.CompletedTask;
+            }));
+        }
+        return items.ToArray();
     }
 }

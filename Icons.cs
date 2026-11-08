@@ -87,6 +87,35 @@ public static class Icons
         return Cached($"d{glyph}{dot.ToArgb()}", () => RenderGlyph(glyph, Color.FromArgb(60, 60, 60), dot));
     }
 
+    // ---- the PC's own USB tree -------------------------------------------------------------------------
+
+    private static readonly string GNet = ((char)0xE839).ToString(), GFinger = ((char)0xE928).ToString(), GPc = ((char)0xE7F4).ToString();
+
+    /// <summary>Glyph for a node of the local USB tree: hubs get the USB symbol, devices follow what they turned out to be.</summary>
+    public static string LocalGlyph(LocalUsbNode n)
+    {
+        if (n.Kind != LocalKind.Device) return GUsb;
+        var what = (n.Class + "," + n.Interfaces).ToLowerInvariant();
+        if (n.ComPort.Length > 0 || what.Contains("ports")) return GSerial;
+        if (what.Contains("net")) return GNet;
+        if (what.Contains("diskdrive") || what.Contains("hdc") || what.Contains("cdrom")) return GStorage;
+        if (what.Contains("camera") || what.Contains("image")) return GCamera;
+        if (what.Contains("media") || what.Contains("audio")) return GAudio;
+        if (what.Contains("bluetooth")) return GBluetooth;
+        if (what.Contains("biometric")) return GFinger;
+        if (what.Contains("printer")) return GPrinter;
+        if (what.Contains("hidclass")) return GKeyboard;
+        return GUsb;
+    }
+
+    public static Bitmap LocalDevice(LocalUsbNode n)
+    {
+        var glyph = LocalGlyph(n);
+        return Cached("l" + glyph, () => RenderGlyph(glyph, Color.FromArgb(60, 60, 60), Color.Empty));
+    }
+
+    public static Bitmap LocalPc() => Cached("lpc", () => RenderGlyph(GPc, Color.FromArgb(0, 102, 153), Color.Empty));
+
     public static Bitmap Server(bool connected) =>
         Cached("s" + connected, () =>
         {

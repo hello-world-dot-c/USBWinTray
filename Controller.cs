@@ -11,6 +11,7 @@ public sealed class Settings
     public string? ClientPath { get; set; }
     public bool AutoStartClient { get; set; } = true;
     public bool HideClientWindow { get; set; } = true;
+    public bool ShowLocalUsb { get; set; }          // Device Manager: also show this PC's own USB hubs and devices
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VirtualHereTray", "settings.json");
@@ -42,12 +43,86 @@ public sealed class Controller
     public string? Error { get; private set; }
 
     public event Action? Changed;
+    public event Action? LocalUsbSettingChanged;        // the "show local USB in Device Manager" option was switched
+    public event Action? LocalChanged;                  // the local USB tree was re-read and differs from before
+
+    /// <summary>What changed since the app started (servers, hubs, devices). Not kept across restarts.</summary>
+    public readonly DeviceLog DeviceLog = new();
+
+    /// <summary>The PC's own USB root hubs (with everything below them). Empty unless the local view is switched on.</summary>
+    public IReadOnlyList<LocalUsbNode> LocalRoots { get; private set; } = Array.Empty<LocalUsbNode>();
     public event Action<string, string, bool>? Notify;      // title, text, isError
 
     private readonly Timer _timer = new() { Interval = 2000 };
     private string _signature = "";
     private bool _refreshing;
     private bool _launching;
+
+    /// <summary>Switches the optional "Local PC" branch of the Device Manager on or off and remembers the choice.</summary>
+    public Task SetShowLocalUsbAsync(bool show)
+    {
+        Settings.ShowLocalUsb = show;
+        if (!Demo) Settings.Save();
+        if (show) StartLocal(); else StopLocal();
+        LocalUsbSettingChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+
+    // ---- the local USB tree: read, watched and logged here so the log also fills while the window is closed --------
+
+    private readonly SynchronizationContext _sync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+    private LocalUsb.Watcher? _localWatcher;
+    private bool _localKnown, _localRefreshing, _localAgain;
+    private string _localSig = "";
+
+    private void StartLocal()
+    {
+        _localKnown = false;
+        _localSig = "";
+        if (_localWatcher == null)
+        {
+            _localWatcher = new LocalUsb.Watcher();
+            _localWatcher.Changed += () => _sync.Post(_ => _ = RefreshLocalAsync(), null);     // raised on a pool thread
+        }
+        _ = RefreshLocalAsync();
+    }
+
+    private void StopLocal()
+    {
+        _localWatcher?.Dispose();
+        _localWatcher = null;
+        LocalRoots = Array.Empty<LocalUsbNode>();
+        _localKnown = false;
+        _localSig = "";
+    }
+
+    /// <summary>Reads the local USB tree on a worker thread; logs and announces it only if it differs from what is known.</summary>
+    public async Task RefreshLocalAsync()
+    {
+        if (!Settings.ShowLocalUsb) return;
+        if (_localRefreshing) { _localAgain = true; return; }
+        _localRefreshing = true;
+        try
+        {
+            do
+            {
+                _localAgain = false;
+                var scan = await Task.Run(LocalUsb.Scan);
+                if (!Settings.ShowLocalUsb) return;
+                var sig = LocalSignature(scan);
+                if (sig == _localSig) continue;
+                DeviceLog.NoteLocal(_localKnown ? LocalRoots : null, scan);
+                _localKnown = true;
+                _localSig = sig;
+                LocalRoots = scan;
+                LocalChanged?.Invoke();
+            } while (_localAgain);
+        }
+        finally { _localRefreshing = false; }
+    }
+
+    private static string LocalSignature(IEnumerable<LocalUsbNode> nodes) =>
+        string.Concat(nodes.Select(n => $"({n.InstanceId}|{n.Title}|{LocalSignature(n.Children)})"));
 
     /// <summary>Set by --demo: show made-up data and never touch a real VirtualHere client.</summary>
     public static bool Demo;
@@ -58,9 +133,12 @@ public sealed class Controller
         {
             State = VhClient.ParseState(DemoData.Xml());
             State.AutoFind = true;
+            DeviceLog.NoteVh(State);
+            if (Settings.ShowLocalUsb) StartLocal();
             Changed?.Invoke();
             return;
         }
+        if (Settings.ShowLocalUsb) StartLocal();
         _timer.Tick += async (_, _) => await RefreshAsync();
         _timer.Start();
         _ = StartupAsync();
@@ -72,7 +150,7 @@ public sealed class Controller
         await RefreshAsync();
     }
 
-    public void Stop() => _timer.Stop();
+    public void Stop() { _timer.Stop(); _localWatcher?.Dispose(); _localWatcher = null; }
 
     // ---- state polling -------------------------------------------------------------------
 
@@ -91,6 +169,7 @@ public sealed class Controller
                 err = _launching ? "Starting VirtualHere client…" : "VirtualHere client is not running";
             }
             State = st; Error = err;
+            DeviceLog.NoteVh(st);
             Watchdog(st != null);
             var sig = Signature(st, err);
             if (sig != _signature) { _signature = sig; Changed?.Invoke(); }
@@ -203,8 +282,9 @@ public sealed class Controller
     {
         if (Demo)       // in demo mode a click just flips the device between free and used
         {
-            if (d.State == DeviceState.Available) d.State = DeviceState.InUseByMe;
-            else if (d.State == DeviceState.InUseByMe) d.State = DeviceState.Available;
+            var node = "d:" + d.Address;
+            if (d.State == DeviceState.Available) { d.State = DeviceState.InUseByMe; DeviceLog.Add($"\"{d.DisplayName}\" is now used by you", node); }
+            else if (d.State == DeviceState.InUseByMe) { d.State = DeviceState.Available; DeviceLog.Add($"\"{d.DisplayName}\" was released", node); }
             Changed?.Invoke();
             return Task.CompletedTask;
         }

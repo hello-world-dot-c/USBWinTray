@@ -218,6 +218,13 @@ public static class Dialogs
         w.ShowNearDialog();
     }
 
+    /// <summary>The devices below a local hub, or below the whole Local PC (hubs themselves are not listed).</summary>
+    public static void LocalDeviceTable(string title, IEnumerable<LocalUsbNode> below)
+    {
+        using var w = DeviceTableWindow.ForLocal(title, below);
+        w.ShowNearDialog();
+    }
+
     /// <summary>
     /// Replacement for MessageBox.Show that opens next to where the user clicked (MessageBox always
     /// centres on the screen) and stays fully visible.

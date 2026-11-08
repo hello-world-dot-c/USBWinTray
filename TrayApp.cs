@@ -171,7 +171,7 @@ public sealed class TrayApp : ApplicationContext
         }
 
         _menu.Items.Add(new ToolStripSeparator());
-        var mgr = new ToolStripMenuItem("Open device manager…");
+        var mgr = new ToolStripMenuItem("Device Manager…");
         mgr.Click += (_, _) => ShowManager();
         _menu.Items.Add(mgr);
 
