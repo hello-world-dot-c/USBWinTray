@@ -15,6 +15,7 @@ public sealed class Settings
     public string? UsbIpPath { get; set; }          // usbip.exe of the USB/IP client, if it is not where it is looked for
     public List<UsbIpServerConfig> UsbIpServers { get; set; } = new();
     public Dictionary<string, string> UsbIpNames { get; set; } = new();     // device nicknames: "usbip:host:port/busid" -> name
+    public Dictionary<string, UsbDescriptorInfo> UsbIpDevices { get; set; } = new();    // what attached devices reported about themselves, same keys
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray", "settings.json");
@@ -510,6 +511,63 @@ public sealed class Controller
         if (string.IsNullOrWhiteSpace(nickname)) Settings.UsbIpNames.Remove(key); else Settings.UsbIpNames[key] = nickname.Trim();
         Settings.Save();
         await RefreshUsbIpAsync(force: true);
+    }
+
+    /// <summary>True if "Remove device" would change anything for this device.</summary>
+    public static bool CanRemove(UsbDevice d) =>
+        d.State is DeviceState.InUseByMe or DeviceState.Connecting || !string.IsNullOrWhiteSpace(d.Nickname)
+        || (d.IsUsbIp ? d.NameFromDevice : d.AutoUse is "device" or "devicePort" or "port");
+
+    /// <summary>
+    /// Forgets a device: stops using it, clears its auto-use settings and removes the names given to it (and, for USB/IP, the
+    /// name and serial number remembered from the device, which are read again the next time it is attached).
+    /// </summary>
+    public async Task RemoveDeviceAsync(UsbDevice shown)
+    {
+        var server = ServerOf(shown);
+        var d = server?.Devices.FirstOrDefault(x => x.Address == shown.Address) ?? shown;
+        var problems = new List<string>();
+
+        if (Demo)
+        {
+            d.State = DeviceState.Available; d.Nickname = ""; d.AutoUse = "not-set";
+            Changed?.Invoke();
+            return;
+        }
+
+        if (d.IsUsbIp)
+        {
+            if (d.InUseByMe && await IpMonitor.DetachAsync(d) is { Length: > 0 } error) problems.Add(error);
+            if (server != null)
+            {
+                Settings.UsbIpNames.Remove(server.Serial + "/" + d.BusId);
+                IpMonitor.Forget(server.Serial, d.BusId);
+                Settings.Save();
+            }
+            if (problems.Count > 0) Notify?.Invoke("Could not stop using " + d.DisplayName, string.Join("\n", problems), true);
+            await RefreshUsbIpAsync(force: true);
+            return;
+        }
+
+        if (d.State is DeviceState.InUseByMe or DeviceState.Connecting)
+            await RunAsync(c => c.StopUsingAsync(d.ReleaseAddress), "Could not stop using " + d.DisplayName);
+
+        // VirtualHere only toggles auto-use settings, so switch off whichever one the device reports, then look again (it can have several)
+        for (int i = 0; i < 3; i++)
+        {
+            var now = State.AllDevices.FirstOrDefault(x => x.Address == d.Address);
+            Func<VhClient, Task<string>>? off = now?.AutoUse switch
+            {
+                "device" => c => c.AutoUseDeviceAsync(d.Address),
+                "devicePort" => c => c.AutoUseDevicePortAsync(d.Address),
+                "port" => c => c.AutoUsePortAsync(d.Address),
+                _ => null,
+            };
+            if (off == null) break;
+            await RunAsync(off, "Could not clear auto-use");
+        }
+
+        if (!string.IsNullOrWhiteSpace(d.Nickname)) await RunAsync(c => c.RenameDeviceAsync(d.Address, ""), "Could not remove the name");
     }
 
     public void SetUsbIpPath(string path)

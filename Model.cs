@@ -32,6 +32,7 @@ public sealed class UsbDevice
     public int Speed;                    // 1 low, 2 full, 3 high, 4 wireless, 5 super
     public int HubPort;                  // port of the local virtual host controller while the device is attached (0 = not attached)
     public string Interfaces = "";       // "ff/ff/ff, 08/06/50": class/subclass/protocol of every interface
+    public bool NameFromDevice;          // the names and serial come from the device's own string descriptors (read after an attach)
 
     public bool IsUsbIp => Kind == ServerKind.UsbIp;
 

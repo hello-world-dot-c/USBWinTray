@@ -48,8 +48,21 @@ public static class Menus
             var n = Dialogs.Input("Rename device", "Nickname for " + d.Product.Trim() + " (empty to reset):", d.Nickname, allowEmpty: true);
             if (n != null) await c.RunAsync(x => x.RenameDeviceAsync(d.Address, n), "Rename failed");
         }));
+        items.Add(RemoveDevice(c, d));
         return items.ToArray();
     }
+
+    /// <summary>"Remove device": stop using it, clear its auto-use settings, remove its custom names.</summary>
+    private static ToolStripMenuItem RemoveDevice(Controller c, UsbDevice d) =>
+        Item("Remove device", async () =>
+        {
+            var what = d.IsUsbIp
+                ? "stop using it, and remove its custom name and the name and serial number read from it"
+                : "stop using it, clear its auto-use settings and remove its custom name";
+            if (Dialogs.Message($"Remove \"{d.DisplayName}\"?\n\nThis will {what}. The device itself stays on the server.",
+                    "Remove device", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                await c.RemoveDeviceAsync(d);
+        }, enabled: Controller.CanRemove(d));
 
     // ---- USB/IP ----------------------------------------------------------------------------------------------------------
 
@@ -67,6 +80,7 @@ public static class Menus
                 var n = Dialogs.Input("Rename device", $"Nickname for {d.Vendor} {d.VendorId:X4}:{d.ProductId:X4} (empty to reset):", d.Nickname, allowEmpty: true);
                 if (n != null) await c.RenameUsbIpDeviceAsync(server, d, n);
             }),
+            RemoveDevice(c, d),
             new ToolStripSeparator(),
             Item("Copy bus ID", () => { Clipboard.SetText(d.BusId); return Task.CompletedTask; }),
         };
@@ -80,13 +94,17 @@ public static class Menus
             "Vendor:      " + (d.Vendor.Length > 0 ? d.Vendor : "unknown"),
             "Vendor ID:   " + $"0x{d.VendorId:x4}",
             "Product ID:  " + $"0x{d.ProductId:x4}",
+            "Serial:      " + (d.Serial.Length > 0 ? d.Serial : "-"),
             "Bus ID:      " + d.BusId,
             "Server:      " + (s != null ? $"{s.Name} ({s.Host}:{s.Port})" : ""),
             "Path:        " + d.SysPath,
         };
         if (d.Speed > 0) lines.Add("Speed:       " + UsbIp.SpeedText(d.Speed));
         if (d.Interfaces.Length > 0) lines.Add("Interfaces:  " + d.Interfaces + "  (class/subclass/protocol)");
+        if (d.ComPort.Length > 0) lines.Add("COM port:    " + d.ComPort);
         lines.Add("State:       " + (d.InUseByMe ? "attached to this PC" + (d.HubPort > 0 ? $" (USB/IP port {d.HubPort})" : "") : "available"));
+        if (!d.NameFromDevice)
+            lines.Add("\nThe server only reports ids. The device's own name and serial number are read from it once it has been attached.");
         return string.Join("\n", lines);
     }
 

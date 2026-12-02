@@ -132,6 +132,9 @@ public static class LocalUsb
         return (string.Join(", ", classes), com);
     }
 
+    /// <summary>The COM port a device (given as a device node) provides, or an empty string.</summary>
+    internal static string ComPortOf(uint devNode) => Describe(devNode).com;
+
     private static (int vid, int pid) ParseVidPid(string s)
     {
         var m = Regex.Match(s, @"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", RegexOptions.IgnoreCase);
@@ -300,6 +303,8 @@ internal static class Cm
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] public static extern int CM_Get_DevNode_Registry_PropertyW(uint dn, uint prop, out uint type, byte[]? buf, ref uint len, uint flags);
     [DllImport("cfgmgr32.dll")] public static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint dn, uint flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] public static extern int CM_Request_Device_EjectW(uint dn, out int vetoType, StringBuilder vetoName, uint len, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] public static extern int CM_Get_Device_Interface_List_SizeW(out uint len, ref Guid iface, string? deviceId, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] public static extern int CM_Get_Device_Interface_ListW(ref Guid iface, string? deviceId, char[] buffer, uint len, uint flags);
     [DllImport("cfgmgr32.dll")] public static extern int CM_Register_Notification(IntPtr filter, IntPtr context, NotifyCallback callback, out IntPtr notify);
     [DllImport("cfgmgr32.dll")] public static extern int CM_Unregister_Notification(IntPtr notify);
 

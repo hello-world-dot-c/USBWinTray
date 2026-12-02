@@ -371,6 +371,8 @@ public sealed class UsbIpMonitor
                 attachedBy[a] = t;
             }
 
+            await LearnAsync(attachedBy);
+
             // ask the servers that are due
             var now = DateTime.UtcNow;
             var due = targets.Where(t => force || !_polls.TryGetValue(t.Key, out var p) || now >= p.Next).ToList();
@@ -449,6 +451,7 @@ public sealed class UsbIpMonitor
             }
             d.State = DeviceState.InUseByMe;
             d.HubPort = a.Port;
+            if (_attachStates.TryGetValue($"{t.Key}/{a.BusId}#{a.Port}", out var st)) d.ComPort = st.Com;
         }
         return server;
     }
@@ -463,8 +466,73 @@ public sealed class UsbIpMonitor
             Product = product.Length > 0 ? product : $"{(vendor.Length > 0 ? ShortVendor(vendor) : "USB device")} {vid:X4}:{pid:X4}",
         };
         d.ReleaseAddress = d.Address;
-        if (_settings.UsbIpNames.TryGetValue(t.Key + "/" + busId, out var nick)) d.Nickname = nick;
+        var id = t.Key + "/" + busId;
+        if (_settings.UsbIpNames.TryGetValue(id, out var nick)) d.Nickname = nick;
+        // what the device itself reported when it was attached (the same bus id may later hold another device: compare the ids)
+        if (_settings.UsbIpDevices.TryGetValue(id, out var own) && own.VendorId == vid && own.ProductId == pid)
+        {
+            if (own.Product.Length > 0) d.Product = own.Product;
+            if (own.Manufacturer.Length > 0) d.Vendor = own.Manufacturer;
+            d.Serial = own.Serial;
+            d.NameFromDevice = true;
+        }
         return d;
+    }
+
+    // ---- reading what the devices say about themselves -------------------------------------------------------------------
+
+    private sealed class AttachState { public int Tries, ComTries; public bool Verified; public string Com = ""; }
+    private readonly Dictionary<string, AttachState> _attachStates = new();     // "server/busid#port" -> progress for this attachment
+    private const int MaxReadTries = 10, MaxComTries = 15;
+
+    /// <summary>
+    /// The protocol carries only ids, so the real product name and serial number are read from the device's string descriptors
+    /// once it is attached. They are remembered, so the device keeps its name after it is detached. Windows needs a moment to
+    /// set an attached device up, so a read that finds nothing is repeated on the next refreshes.
+    /// </summary>
+    private async Task LearnAsync(Dictionary<UsbIpAttached, Target> attachedBy)
+    {
+        var live = new HashSet<string>();
+        bool changed = false;
+        foreach (var (a, t) in attachedBy)
+        {
+            if (a.VendorId == 0) continue;
+            var id = t.Key + "/" + a.BusId;
+            var slot = id + "#" + a.Port;
+            live.Add(slot);
+            if (!_attachStates.TryGetValue(slot, out var st)) _attachStates[slot] = st = new AttachState();
+
+            if (!st.Verified && st.Tries < MaxReadTries)
+            {
+                st.Tries++;
+                var read = Task.Run(() => (Info: UsbDescriptors.Read(a.VendorId, a.ProductId, a.Port, out var com), Com: com));
+                if (await Task.WhenAny(read, Task.Delay(8000)) != read) continue;          // the device does not answer; try again later
+                var (info, comPort) = await read;
+                if (info == null) continue;
+                st.Verified = true; st.Com = comPort;
+                if (!_settings.UsbIpDevices.TryGetValue(id, out var old) || old.Manufacturer != info.Manufacturer || old.Product != info.Product
+                    || old.Serial != info.Serial || old.VendorId != info.VendorId || old.ProductId != info.ProductId)
+                {
+                    _settings.UsbIpDevices[id] = info;
+                    changed = true;
+                }
+            }
+            else if (st.Verified && st.Com.Length == 0 && st.ComTries < MaxComTries)       // the driver may name the COM port a little later
+            {
+                st.ComTries++;
+                st.Com = await Task.Run(() => UsbDescriptors.FindComPort(a.VendorId, a.ProductId, a.Port));
+            }
+        }
+        foreach (var gone in _attachStates.Keys.Where(k => !live.Contains(k)).ToList()) _attachStates.Remove(gone);
+        if (changed) _settings.Save();
+    }
+
+    /// <summary>Forgets what was read from a device (it is read again the next time the device is attached).</summary>
+    public void Forget(string serverKey, string busId)
+    {
+        var id = serverKey + "/" + busId;
+        _settings.UsbIpDevices.Remove(id);
+        foreach (var k in _attachStates.Keys.Where(k => k.StartsWith(id + "#", StringComparison.Ordinal)).ToList()) _attachStates.Remove(k);
     }
 
     /// <summary>"Future Technology Devices International, Ltd" → "Future Technology Devices International" (for a device with no product name).</summary>
