@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// Tree view of the PC's local USB hubs and devices (optional) and the VirtualHere servers and devices, mirroring the
@@ -69,7 +69,7 @@ public sealed class ManagerForm : DpiForm
         };
         _tree.NodeMouseDoubleClick += async (_, e) =>
         {
-            if (e.Node?.Tag is VhDevice d) { e.Node.Expand(); await _c.ToggleDeviceAsync(d); }
+            if (e.Node?.Tag is UsbDevice d) { e.Node.Expand(); await _c.ToggleDeviceAsync(d); }
         };
         _tree.NodeMouseClick += (_, e) =>
         {
@@ -78,8 +78,8 @@ public sealed class ManagerForm : DpiForm
             _ctx.Items.Clear();
             switch (e.Node?.Tag)
             {
-                case VhDevice d: _ctx.Items.AddRange(Menus.Device(_c, d)); break;
-                case VhServer s: _ctx.Items.AddRange(Menus.Server(_c, s)); break;
+                case UsbDevice d: _ctx.Items.AddRange(Menus.Device(_c, d)); break;
+                case UsbServer s: _ctx.Items.AddRange(Menus.Server(_c, s)); break;
                 case LocalUsbNode n: _ctx.Items.AddRange(Menus.LocalDevice(_c, n)); break;
                 case LocalPcMarker: _ctx.Items.AddRange(Menus.LocalPc(_c, () => _ = _c.RefreshLocalAsync(), () => _c.LocalRoots)); break;
                 default: _ctx.Items.AddRange(Menus.Tools(_c)); break;
@@ -88,7 +88,7 @@ public sealed class ManagerForm : DpiForm
         };
         _tree.KeyDown += async (_, e) =>
         {
-            if (e.KeyCode is Keys.Enter or Keys.Space && _tree.SelectedNode?.Tag is VhDevice d)
+            if (e.KeyCode is Keys.Enter or Keys.Space && _tree.SelectedNode?.Tag is UsbDevice d)
             { await _c.ToggleDeviceAsync(d); e.Handled = true; e.SuppressKeyPress = true; }
         };
 
@@ -105,6 +105,22 @@ public sealed class ManagerForm : DpiForm
             if (e.KeyCode == Keys.Enter && _log.SelectedItems.Count > 0 && _log.SelectedItems[0].Tag is LogEntry entry) { NavigateTo(entry); e.Handled = true; }
             else if (e.Control && e.KeyCode == Keys.C) { CopyLogSelection(); e.Handled = true; }
         };
+        // hovering the time of a line shows its full date and time
+        _log.MouseMove += (_, e) =>
+        {
+            var hit = _log.HitTest(e.Location);
+            if (hit.Item?.Tag is LogEntry entry && hit.SubItem == hit.Item.SubItems[0])
+            {
+                if (!ReferenceEquals(_tipEntry, entry))
+                {
+                    _tipEntry = entry;
+                    int dpi = DpiFor(PointToScreen(e.Location));
+                    _logTip.Show(entry.Time.ToString("d") + " " + entry.Time.ToString("T"), _log, e.X + Px(dpi, 12), e.Y + Px(dpi, 18), 8000);
+                }
+            }
+            else HideLogTip();
+        };
+        _log.MouseLeave += (_, _) => HideLogTip();
         _log.ContextMenuStrip = _logMenu;
         _logMenu.Opening += (_, e) =>
         {
@@ -321,6 +337,16 @@ public sealed class ManagerForm : DpiForm
     }
     private bool _scrollPending;
 
+    private readonly ToolTip _logTip = new();
+    private LogEntry? _tipEntry;
+
+    private void HideLogTip()
+    {
+        if (_tipEntry == null) return;
+        _tipEntry = null;
+        _logTip.Hide(_log);
+    }
+
     private void CopyLogSelection()
     {
         var lines = _log.SelectedItems.Cast<ListViewItem>().Select(i => $"{i.SubItems[0].Text}  {i.SubItems[1].Text}").ToList();
@@ -379,12 +405,15 @@ public sealed class ManagerForm : DpiForm
         var usbIdx = ImageIndex("usb", () => Icons.Glyph(((char)0xE88E).ToString(), Color.FromArgb(0, 102, 153)));
         var root = new TreeNode("USB Servers", usbIdx, usbIdx) { Name = "root" };
         var st = _c.State;
-        if (st != null)
         {
             foreach (var s in st.Servers)
             {
                 int si = ImageIndex("srv" + s.Connected, () => Icons.Server(s.Connected));
-                var sn = new TreeNode(s.Name + (s.Connected ? "" : " (not connected)"), si, si) { Name = "s:" + s.Serial, Tag = s };
+                var sn = new TreeNode(s.Title + (s.Connected ? "" : " (not connected)"), si, si)
+                {
+                    Name = "s:" + s.Serial, Tag = s,
+                    ToolTipText = s.IsUsbIp ? $"USB/IP server {s.Host}:{s.Port}" + (s.ErrorText.Length > 0 ? " – " + s.ErrorText : "") : "",
+                };
                 foreach (var d in s.Devices)
                 {
                     var bmp = Icons.Device(d);
@@ -393,14 +422,18 @@ public sealed class ManagerForm : DpiForm
                     if (!string.IsNullOrEmpty(d.ComPort)) text += $" ({d.ComPort})";
                     if (d.State == DeviceState.InUseByOther) text += $" ({d.InUseByText})";
                     if (d.AutoUseEnabled) text += " ★";
-                    var dn = new TreeNode(text, di, di) { Name = "d:" + d.Address, Tag = d };
+                    var dn = new TreeNode(text, di, di)
+                    {
+                        Name = "d:" + d.Address, Tag = d,
+                        ToolTipText = d.IsUsbIp ? $"{d.VendorId:X4}:{d.ProductId:X4}  bus ID {d.BusId}" : "",
+                    };
                     if (d.InUseByMe) dn.NodeFont = new Font(Font, FontStyle.Bold);
                     sn.Nodes.Add(dn);
                 }
                 root.Nodes.Add(sn);
             }
         }
-        // "Local PC" is the first entry, above the VirtualHere servers
+        // "Local PC" is the first entry, above the servers
         TreeNode? localRoot = null;
         if (_c.Settings.ShowLocalUsb)
         {
@@ -424,8 +457,9 @@ public sealed class ManagerForm : DpiForm
         else _tree.SelectedNode = root;
         _tree.EndUpdate();
 
-        _statusBase = (st == null ? (_c.Error ?? "Not connected")
-            : $"{st.Servers.Count(s => s.Connected)} server(s) connected, {st.InUseCount} device(s) in use")
+        _statusBase = (st.Servers.Count == 0
+                ? (_c.Error ?? "No servers yet: add one under Tools → Specify servers…")
+                : $"{st.Servers.Count(s => s.Connected)} server(s) connected, {st.InUseCount} device(s) in use")
             + (localRoot != null ? $"; {CountLocal(_c.LocalRoots)} local USB device(s)" : "");
         if (!_statusTimer.Enabled) _statusLabel.Text = _statusBase;
     }

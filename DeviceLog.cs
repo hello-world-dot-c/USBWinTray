@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>One line of the device log. <see cref="Node"/> is the name of the tree node the line is about, if any.</summary>
 public sealed record LogEntry(DateTime Time, string Text, string? Node, bool Gone);
@@ -30,11 +30,11 @@ public sealed class DeviceLog
 
     // ---- VirtualHere servers and devices ---------------------------------------------------------------------------
 
-    private VhState? _lastVh;
+    private UsbState? _lastVh;
     private bool _vhSeen, _vhUp;
 
     /// <summary>Call with every polled state (null when the client cannot be reached).</summary>
-    public void NoteVh(VhState? now)
+    public void NoteVh(UsbState? now)
     {
         if (now == null)
         {
@@ -49,11 +49,29 @@ public sealed class DeviceLog
             return;
         }
         if (!_vhUp) { _vhUp = true; Add("VirtualHere client is reachable again"); }
-        DiffVh(_lastVh!, now);
+        DiffServers(_lastVh!, now);
         _lastVh = now;
     }
 
-    private void DiffVh(VhState old, VhState now)
+    // ---- USB/IP servers and devices --------------------------------------------------------------------------------
+
+    private UsbState? _lastIp;
+
+    /// <summary>Call with every refresh of the USB/IP servers (an empty list if there are none).</summary>
+    public void NoteUsbIp(IReadOnlyList<UsbServer> servers)
+    {
+        var now = new UsbState { Servers = servers.ToList() };
+        if (_lastIp == null)
+        {
+            _lastIp = now;
+            if (servers.Count > 0) Add($"USB/IP: {servers.Count} server(s), {now.AllDevices.Count()} device(s)");
+            return;
+        }
+        DiffServers(_lastIp, now);
+        _lastIp = now;
+    }
+
+    private void DiffServers(UsbState old, UsbState now)
     {
         var oldServers = old.Servers.GroupBy(s => s.Serial).ToDictionary(g => g.Key, g => g.First());
         var newServers = now.Servers.GroupBy(s => s.Serial).ToDictionary(g => g.Key, g => g.First());
@@ -63,20 +81,21 @@ public sealed class DeviceLog
             var node = "s:" + s.Serial;
             if (!oldServers.TryGetValue(s.Serial, out var o))
             {
-                Add($"Server \"{s.Name}\" appeared" + (s.Devices.Count > 0 ? $" with {s.Devices.Count} device(s)" : ""), node);
+                Add($"Server \"{s.Title}\" appeared" + (s.Connected ? "" : " (not connected)") + (s.Devices.Count > 0 ? $" with {s.Devices.Count} device(s)" : ""), node);
                 foreach (var d in s.Devices.Where(d => HolderNote(d) != null))      // already claimed, e.g. by auto-use
                     Add($"\"{d.DisplayName}\" is {HolderNote(d)}", "d:" + d.Address);
                 continue;
             }
-            if (o.Connected != s.Connected) Add($"Server \"{s.Name}\" {(s.Connected ? "connected" : "disconnected")}", node);
-            if (o.Name != s.Name) Add($"Server \"{o.Name}\" renamed to \"{s.Name}\"", node);
+            if (o.Connected != s.Connected)
+                Add($"Server \"{s.Title}\" {(s.Connected ? "connected" : "disconnected")}" + (!s.Connected && s.ErrorText.Length > 0 ? $" ({s.ErrorText})" : ""), node);
+            if (o.Name != s.Name) Add($"Server \"{o.Title}\" renamed to \"{s.Title}\"", node);
             DiffDevices(o, s);
         }
         foreach (var o in old.Servers)
-            if (!newServers.ContainsKey(o.Serial)) Add($"Server \"{o.Name}\" disappeared", "s:" + o.Serial, gone: true);
+            if (!newServers.ContainsKey(o.Serial)) Add($"Server \"{o.Title}\" disappeared", "s:" + o.Serial, gone: true);
     }
 
-    private void DiffDevices(VhServer old, VhServer now)
+    private void DiffDevices(UsbServer old, UsbServer now)
     {
         var oldDevs = old.Devices.GroupBy(d => d.DevId).ToDictionary(g => g.Key, g => g.First());
         var newDevs = now.Devices.GroupBy(d => d.DevId).ToDictionary(g => g.Key, g => g.First());
@@ -87,7 +106,7 @@ public sealed class DeviceLog
             {
                 // A device can be claimed (auto-use) before the next poll, so it may show up already in use
                 var note = HolderNote(d);
-                Add($"Device \"{d.DisplayName}\" appeared on \"{now.Name}\"" + (note != null ? $" ({note})" : ""), node);
+                Add($"Device \"{d.DisplayName}\" appeared on \"{now.Title}\"" + (note != null ? $" ({note})" : ""), node);
                 continue;
             }
             if (o.DisplayName != d.DisplayName) Add($"Device \"{o.DisplayName}\" renamed to \"{d.DisplayName}\"", node);
@@ -95,11 +114,11 @@ public sealed class DeviceLog
             if (change != null) Add(change, node);
         }
         foreach (var o in old.Devices)
-            if (!newDevs.ContainsKey(o.DevId)) Add($"Device \"{o.DisplayName}\" disappeared from \"{now.Name}\"", "d:" + o.Address, gone: true);
+            if (!newDevs.ContainsKey(o.DevId)) Add($"Device \"{o.DisplayName}\" disappeared from \"{now.Title}\"", "d:" + o.Address, gone: true);
     }
 
     /// <summary>"in use by you" / "in use by Alex at LAB-PC" for a device that is held, null for a free one.</summary>
-    private static string? HolderNote(VhDevice d) => d.State switch
+    private static string? HolderNote(UsbDevice d) => d.State switch
     {
         DeviceState.InUseByMe => "in use by you",
         DeviceState.InUseByOther => "in use by " + (d.HolderText.Length > 0 ? d.HolderText : "another client"),
@@ -107,7 +126,7 @@ public sealed class DeviceLog
         _ => null,
     };
 
-    private static string? StateChange(VhDevice o, VhDevice n)
+    private static string? StateChange(UsbDevice o, UsbDevice n)
     {
         if (o.State == n.State && o.HolderText == n.HolderText) return null;
         var name = n.DisplayName;

@@ -1,7 +1,7 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
-/// Made-up servers and devices for <c>VirtualHereTray.exe --demo</c>: lets you look at (and click through) the menu and
+/// Made-up servers and devices for <c>USBWinTray.exe --demo</c>: lets you look at (and click through) the menu and
 /// windows without a VirtualHere setup. Nothing is sent to any client in demo mode.
 /// </summary>
 internal static class DemoData
@@ -52,5 +52,25 @@ internal static class DemoData
                       $"firstInterfaceProtocol=\"{d.Proto}\" numPorts=\"0\" comPortName=\"{d.Com}\" autoUse=\"not-set\"/>");
         }
         return sb.Append("</server>").ToString();
+    }
+
+    /// <summary>A made-up USB/IP server (a Raspberry Pi) with a few devices, one of them attached to this PC.</summary>
+    public static List<UsbServer> UsbIpServers()
+    {
+        var server = new UsbServer
+        {
+            Kind = ServerKind.UsbIp, Name = "garage-pi", Host = "192.168.1.121", Hostname = "192.168.1.121", Port = UsbIp.DefaultPort,
+            ConnectionState = 3, Serial = UsbIp.Key("192.168.1.121", UsbIp.DefaultPort),
+        };
+        UsbDevice Dev(string bus, string vendor, string product, int vid, int pid, int cls, int speed, bool attached) => new()
+        {
+            Kind = ServerKind.UsbIp, BusId = bus, DevId = bus, Address = $"192.168.1.121:{UsbIp.DefaultPort}/{bus}", Vendor = vendor, Product = product,
+            VendorId = vid, ProductId = pid, InterfaceClass = cls, Speed = speed, SysPath = "/sys/devices/platform/scb/fd500000.pcie/usb1/" + bus,
+            Interfaces = "ff/ff/ff", State = attached ? DeviceState.InUseByMe : DeviceState.Available, HubPort = attached ? 1 : 0, ReleaseAddress = $"192.168.1.121:{UsbIp.DefaultPort}/{bus}",
+        };
+        server.Devices.Add(Dev("1-1.1", "FTDI", "FT232R USB UART", 0x0403, 0x6001, 255, 2, true));
+        server.Devices.Add(Dev("1-1.2", "Silicon Labs", "CP2102 USB to UART Bridge Controller", 0x10c4, 0xea60, 255, 2, false));
+        server.Devices.Add(Dev("1-1.4", "Future Technology Devices International, Ltd", "FT4232H Quad HS USB-UART/FIFO IC", 0x0403, 0x6011, 255, 3, false));
+        return new List<UsbServer> { server };
     }
 }

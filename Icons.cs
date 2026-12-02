@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>Draws all icons at runtime (no image resources needed).</summary>
 public static class Icons
@@ -57,10 +57,12 @@ public static class Icons
         GStar = "", GStorage = "", GCamera = "", GPrinter = "", GBluetooth = "",
         GGamepad = "", GSerial = "";
 
-    public static string GlyphFor(VhDevice d)
+    public static string GlyphFor(UsbDevice d)
     {
         var name = (d.Product + " " + d.Vendor).ToLowerInvariant();
         if (name.Contains("uart") || name.Contains("serial") || name.Contains("cp210") || name.Contains("ftdi")) return GSerial;
+        // the makers of the common USB-to-serial chips (FTDI, Silicon Labs, WCH, Prolific), for devices that only have ids
+        if (d.VendorId is 0x0403 or 0x10c4 or 0x1a86 or 0x067b) return GSerial;
         return d.InterfaceClass switch
         {
             1 => GAudio,
@@ -74,7 +76,7 @@ public static class Icons
         };
     }
 
-    public static Bitmap Device(VhDevice d)
+    public static Bitmap Device(UsbDevice d)
     {
         var glyph = GlyphFor(d);
         var dot = d.State switch

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// Base class for any window that has more than a handful of controls or stays open for a while (manager window,

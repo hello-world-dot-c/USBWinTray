@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 internal static class Program
 {
@@ -15,13 +15,13 @@ internal static class Program
         Mutex mutex; bool first;
         while (true)
         {
-            mutex = new Mutex(true, @"Local\VirtualHereTray.SingleInstance" + suffix, out first);
+            mutex = new Mutex(true, @"Local\USBWinTray.SingleInstance" + suffix, out first);
             if (first || DateTime.UtcNow >= deadline) break;
             mutex.Dispose();
             Thread.Sleep(200);
         }
         using var _m = mutex;
-        using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\VirtualHereTray.Show" + suffix);
+        using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\USBWinTray.Show" + suffix);
         if (!first) { show.Set(); return; }       // ask the running instance to open its window
 
         ApplicationConfiguration.Initialize();

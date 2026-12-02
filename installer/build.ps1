@@ -11,12 +11,12 @@ if (-not $iscc) { throw 'Inno Setup 6 not found (https://jrsoftware.org/isinfo.p
 
 if (-not (Test-Path "$root\app.ico")) { & "$PSScriptRoot\make-icon.ps1" }
 
-Stop-Process -Name VirtualHereTray -ErrorAction SilentlyContinue   # unlock dist\VirtualHereTray.exe
-dotnet publish "$root\VirtualHereTray.csproj" -c Release -r win-x64 --self-contained false `
+Stop-Process -Name USBWinTray -ErrorAction SilentlyContinue   # unlock dist\USBWinTray.exe
+dotnet publish "$root\USBWinTray.csproj" -c Release -r win-x64 --self-contained false `
     -p:PublishSingleFile=true -o "$root\dist"
 if ($LASTEXITCODE) { throw 'dotnet publish failed' }
 Remove-Item "$root\dist\*.pdb" -ErrorAction SilentlyContinue
 
-& $iscc "$PSScriptRoot\VirtualHereTray.iss"
+& $iscc "$PSScriptRoot\USBWinTray.iss"
 if ($LASTEXITCODE) { throw 'Inno Setup failed' }
 Get-ChildItem "$PSScriptRoot\output" | Select-Object Name, Length

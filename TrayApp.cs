@@ -1,21 +1,21 @@
 using System.Reflection;
 using Microsoft.Win32;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 public sealed class TrayApp : ApplicationContext
 {
     private readonly Controller _c = new();
     private readonly NotifyIcon _tray;
     private readonly ContextMenuStrip _menu = new() { ShowImageMargin = true };
-    private const string ProjectUrl = "https://github.com/hello-world-dot-c/VirtualHereTray";
+    private const string ProjectUrl = "https://github.com/hello-world-dot-c/USBWinTray";
     private ManagerForm? _manager;
     private string _builtSig = "";          // structure of the menu as built (servers, devices), see RefreshOpenMenu
     private Font _bold = SystemFonts.MenuFont ?? SystemFonts.DefaultFont;
 
     public TrayApp()
     {
-        _tray = new NotifyIcon { Icon = Icons.Tray(Icons.TrayKind.Offline), Text = "VirtualHere", Visible = true, ContextMenuStrip = _menu };
+        _tray = new NotifyIcon { Icon = Icons.Tray(Icons.TrayKind.Offline), Text = "USB WinTray", Visible = true, ContextMenuStrip = _menu };
         // Items are built on MouseDown: a ContextMenuStrip with no items never opens, and NotifyIcon
         // pops its menu before raising MouseUp for the right button, so Opening/MouseUp are too late.
         _tray.MouseDown += (_, e) =>
@@ -99,16 +99,16 @@ public sealed class TrayApp : ApplicationContext
     private void UpdateTray()
     {
         var st = _c.State;
-        var kind = st == null || st.Servers.All(s => !s.Connected) ? Icons.TrayKind.Offline
+        var kind = st.Servers.All(s => !s.Connected) ? Icons.TrayKind.Offline
                  : st.InUseCount > 0 ? Icons.TrayKind.InUse : Icons.TrayKind.Idle;
         _tray.Icon = Icons.Tray(kind);
 
         string text;
-        if (st == null) text = "VirtualHere – " + (_c.Error ?? "not running");
+        if (st.Servers.Count == 0) text = "USB WinTray – " + (_c.Error ?? "no servers");
         else
         {
             int servers = st.Servers.Count(s => s.Connected), used = st.InUseCount;
-            text = $"VirtualHere – {servers} server{(servers == 1 ? "" : "s")}, {used} device{(used == 1 ? "" : "s")} in use";
+            text = $"USB WinTray – {servers} server{(servers == 1 ? "" : "s")}, {used} device{(used == 1 ? "" : "s")} in use";
         }
         _tray.Text = text.Length > 127 ? text[..127] : text;
     }
@@ -129,7 +129,7 @@ public sealed class TrayApp : ApplicationContext
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .FirstOrDefault() as System.Reflection.AssemblyInformationalVersionAttribute)?.InformationalVersion ?? "";
         version = version.Split('+')[0];
-        var title = new ToolStripMenuItem($"VirtualHereTray v{version}")
+        var title = new ToolStripMenuItem($"USB WinTray v{version}")
         {
             Font = bold,
             ForeColor = SystemColors.GrayText,
@@ -142,15 +142,19 @@ public sealed class TrayApp : ApplicationContext
         };
         _menu.Items.Add(title);
         _menu.Items.Add(new ToolStripSeparator());
-        if (st == null)
+        // A VirtualHere client that is installed but not running can be started from here; without one there is nothing to start.
+        if (!_c.VhOnline && _c.VhInstalled)
         {
             var start = new ToolStripMenuItem("Start VirtualHere client");
             start.Click += async (_, _) => await _c.StartClientAsync();
             _menu.Items.Add(start);
+            if (st.Servers.Count > 0) _menu.Items.Add(new ToolStripSeparator());
         }
-        else if (st.Servers.Count == 0)
+        if (st.Servers.Count == 0)
         {
-            _menu.Items.Add(new ToolStripMenuItem("No servers found") { Enabled = false });
+            var add = new ToolStripMenuItem("Add a server…");
+            add.Click += async (_, _) => { Dialogs.SetAnchor(); await Dialogs.ServersAsync(_c); };
+            _menu.Items.Add(add);
         }
         else
         {
@@ -183,16 +187,12 @@ public sealed class TrayApp : ApplicationContext
         startup.Click += (_, _) => Controller.StartWithWindows = !Controller.StartWithWindows;
         _menu.Items.Add(startup);
 
-        var loc = new ToolStripMenuItem("Set VirtualHere client location…");
-        loc.Click += (_, _) => PickClientPath();
-        _menu.Items.Add(loc);
-
         var exit = new ToolStripMenuItem("Exit tray utility");
         exit.Click += (_, _) => ExitApp();
         _menu.Items.Add(exit);
     }
 
-    private ToolStripMenuItem DeviceItem(VhDevice d)
+    private ToolStripMenuItem DeviceItem(UsbDevice d)
     {
         var mi = new ToolStripMenuItem { Tag = "d:" + d.Address };
         ApplyDevice(mi, d);
@@ -200,9 +200,9 @@ public sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>Sets everything of a server header that depends on state (text, dot, pop-out menu).</summary>
-    private void ApplyServer(ToolStripMenuItem header, VhServer s)
+    private void ApplyServer(ToolStripMenuItem header, UsbServer s)
     {
-        header.Text = s.Name + (s.Connected ? "" : " (not connected)");
+        header.Text = s.Title + (s.Connected ? "" : " (not connected)");
         header.Image = Icons.Server(s.Connected);
         header.Font = _bold;
         header.DropDownItems.Clear();
@@ -210,7 +210,7 @@ public sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>Sets everything of a device item that depends on state (text, dot, weight, pop-out menu).</summary>
-    private void ApplyDevice(ToolStripMenuItem mi, VhDevice d)
+    private void ApplyDevice(ToolStripMenuItem mi, UsbDevice d)
     {
         var text = d.DisplayName;
         if (!string.IsNullOrEmpty(d.ComPort)) text += $" ({d.ComPort})";
@@ -234,9 +234,9 @@ public sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>What decides the menu's layout: which servers and devices exist (not their state).</summary>
-    private static string StructureSignature(VhState? st) =>
-        st == null ? "<down>" : string.Join("|", st.Servers.Select(s =>
-            $"{s.Serial}/{s.Name}/{s.Connected}/{s.MaxDevices == 1}/" + string.Join(",", s.Devices.Select(d => d.Address))));
+    private string StructureSignature(UsbState st) =>
+        $"{_c.VhOnline}/{_c.VhInstalled}/" + string.Join("|", st.Servers.Select(s =>
+            $"{s.Serial}/{s.Title}/{s.Connected}/{s.MaxDevices == 1}/" + string.Join(",", s.Devices.Select(d => d.Address))));
 
     /// <summary>
     /// The state changed while the menu is open. If only the state of existing servers and devices differs (the usual
@@ -261,7 +261,6 @@ public sealed class TrayApp : ApplicationContext
             _menu.Location = new Point(_menu.Left, newTop);
             return;
         }
-        if (st == null) return;
         _bold = new Font(_menu.Font, FontStyle.Bold);
         foreach (ToolStripItem item in _menu.Items)
         {
@@ -273,21 +272,6 @@ public sealed class TrayApp : ApplicationContext
     }
 
     // ---- misc ----------------------------------------------------------------------------
-
-    private void PickClientPath()
-    {
-        using var dlg = new OpenFileDialog
-        {
-            Title = "Locate the VirtualHere client (vhui64.exe)",
-            Filter = "VirtualHere client|vhui*.exe|All executables|*.exe",
-            FileName = _c.ClientPath ?? "",
-        };
-        if (dlg.ShowDialog() == DialogResult.OK)
-        {
-            _c.Settings.ClientPath = dlg.FileName;
-            _c.Settings.Save();
-        }
-    }
 
     private void ExitApp()
     {

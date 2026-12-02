@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// The app logo for window title bars and the taskbar / Alt-Tab. A Form without an icon shows the generic WinForms one

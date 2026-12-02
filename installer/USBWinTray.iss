@@ -1,23 +1,24 @@
-; Per-user installer for VirtualHereTray (no administrator rights needed).
+; Per-user installer for USBWinTray (no administrator rights needed).
 ; Build with installer\build.ps1, or compile this file with Inno Setup 6 after publishing to ..\dist.
 
-#define AppName "VirtualHereTray"
-#define AppVersion "1.0.15"
-#define AppExe "VirtualHereTray.exe"
+#define AppName "USB WinTray"
+#define AppSlug "USBWinTray"
+#define AppVersion "1.0.0"
+#define AppExe "USBWinTray.exe"
 
 [Setup]
-AppId={{8B1D6C3E-5A47-4F0B-9C2E-3D7A1E64B9A2}
+AppId={{0751A54F-C03E-4091-8BFE-92F761BBFBF0}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppName}
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={autopf}\{#AppSlug}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=output
-OutputBaseFilename={#AppName}-Setup-{#AppVersion}
+OutputBaseFilename={#AppSlug}-Setup-{#AppVersion}
 SetupIconFile=..\app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2
@@ -38,7 +39,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; \
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppSlug}"; \
     ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]

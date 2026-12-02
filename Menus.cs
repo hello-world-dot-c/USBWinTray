@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>Builds the menu items shared by the tray menu and the manager window's context menus.</summary>
 public static class Menus
@@ -13,13 +13,14 @@ public static class Menus
             if (button == MouseButtons.Right) return;
             Dialogs.SetAnchor();
             try { await action(); }
-            catch (Exception ex) { Controller.Log(ex); Dialogs.Message(ex.Message, "VirtualHere", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            catch (Exception ex) { Controller.Log(ex); Dialogs.Message(ex.Message, "USB WinTray", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         };
         return mi;
     }
 
-    public static ToolStripItem[] Device(Controller c, VhDevice d)
+    public static ToolStripItem[] Device(Controller c, UsbDevice d)
     {
+        if (d.IsUsbIp) return UsbIpDevice(c, d);
         var server = c.ServerOf(d);
         var items = new List<ToolStripItem>();
         if (d.State == DeviceState.InUseByOther)
@@ -50,8 +51,86 @@ public static class Menus
         return items.ToArray();
     }
 
-    public static ToolStripItem[] Server(Controller c, VhServer s)
+    // ---- USB/IP ----------------------------------------------------------------------------------------------------------
+
+    private static ToolStripItem[] UsbIpDevice(Controller c, UsbDevice d)
     {
+        var server = c.ServerOf(d);
+        return new ToolStripItem[]
+        {
+            Item(d.InUseByMe ? "Stop using this device" : "Use this device", () => c.ToggleDeviceAsync(d)),
+            new ToolStripSeparator(),
+            Item("Device info…", () => { Dialogs.Text(d.DisplayName, UsbIpDeviceInfo(d, server)); return Task.CompletedTask; }),
+            Item("Rename device…", async () =>
+            {
+                if (server == null) return;
+                var n = Dialogs.Input("Rename device", $"Nickname for {d.Vendor} {d.VendorId:X4}:{d.ProductId:X4} (empty to reset):", d.Nickname, allowEmpty: true);
+                if (n != null) await c.RenameUsbIpDeviceAsync(server, d, n);
+            }),
+            new ToolStripSeparator(),
+            Item("Copy bus ID", () => { Clipboard.SetText(d.BusId); return Task.CompletedTask; }),
+        };
+    }
+
+    private static string UsbIpDeviceInfo(UsbDevice d, UsbServer? s)
+    {
+        var lines = new List<string>
+        {
+            "Name:        " + d.DisplayName,
+            "Vendor:      " + (d.Vendor.Length > 0 ? d.Vendor : "unknown"),
+            "Vendor ID:   " + $"0x{d.VendorId:x4}",
+            "Product ID:  " + $"0x{d.ProductId:x4}",
+            "Bus ID:      " + d.BusId,
+            "Server:      " + (s != null ? $"{s.Name} ({s.Host}:{s.Port})" : ""),
+            "Path:        " + d.SysPath,
+        };
+        if (d.Speed > 0) lines.Add("Speed:       " + UsbIp.SpeedText(d.Speed));
+        if (d.Interfaces.Length > 0) lines.Add("Interfaces:  " + d.Interfaces + "  (class/subclass/protocol)");
+        lines.Add("State:       " + (d.InUseByMe ? "attached to this PC" + (d.HubPort > 0 ? $" (USB/IP port {d.HubPort})" : "") : "available"));
+        return string.Join("\n", lines);
+    }
+
+    private static ToolStripItem[] UsbIpServer(Controller c, UsbServer s) => new ToolStripItem[]
+    {
+        Item("Use all devices on this server", () => c.UseAllAsync(s), enabled: s.Connected && s.Devices.Any(d => d.State == DeviceState.Available)),
+        Item("Stop using all devices on this server", () => c.StopUsingAllAsync(s), enabled: s.Devices.Any(d => d.InUseByMe)),
+        new ToolStripSeparator(),
+        Item("All device info (table)…", () => { Dialogs.DeviceTable(s); return Task.CompletedTask; }, enabled: s.Devices.Count > 0),
+        Item("Server info…", () =>
+        {
+            var lines = new List<string>
+            {
+                "Name:     " + s.Name,
+                "Type:     USB/IP",
+                "Address:  " + $"{s.Host}:{s.Port}",
+                "State:    " + (s.Connected ? "connected" : "not connected" + (s.ErrorText.Length > 0 ? " – " + s.ErrorText : "")),
+                "Devices:  " + s.Devices.Count,
+                "Client:   " + (c.IpMonitor.ExePath ?? "USB/IP client (usbip-win2) not found: devices can be listed but not attached"),
+            };
+            if (s.Implicit) lines.Add("\nNot in your list of servers: it is shown because one of its devices is attached.");
+            Dialogs.Text(s.Name, string.Join("\n", lines));
+            return Task.CompletedTask;
+        }),
+        Item("Rename server…", async () =>
+        {
+            var n = Dialogs.Input("Rename server", "New name for " + s.Name + ":", s.Name);
+            if (n != null) await c.RenameUsbIpServerAsync(s, n);
+        }, enabled: !s.Implicit),
+        Item("Refresh", () => c.RefreshUsbIpAsync(force: true)),
+        new ToolStripSeparator(),
+        Item("Remove server", async () =>
+        {
+            if (Dialogs.Message($"Remove \"{s.Name}\" from the list of servers?\n\nDevices attached from it stay attached.", "Remove server",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                await c.RemoveUsbIpServerAsync(s.Serial);
+        }, enabled: !s.Implicit),
+    };
+
+    // ---- VirtualHere -----------------------------------------------------------------------------------------------------
+
+    public static ToolStripItem[] Server(Controller c, UsbServer s)
+    {
+        if (s.IsUsbIp) return UsbIpServer(c, s);
         var hostPort = s.Hostname + ":" + s.Port;
         var anyInUse = s.Devices.Any(d => d.InUseByMe);
         var allAuto = s.Devices.Count > 0 && s.Devices.All(d => d.AutoUse == "server");
@@ -59,12 +138,7 @@ public static class Menus
         {
             Item("Use all devices on this server", () => c.UseAllAsync(s),
                 enabled: s.Connected && s.Devices.Any(d => d.State == DeviceState.Available)),
-            Item("Stop using all devices on this server", async () =>
-            {
-                foreach (var d in s.Devices.Where(d => d.InUseByMe).ToList())
-                    await c.Client.StopUsingAsync(d.ReleaseAddress);
-                await c.RefreshAsync();
-            }, enabled: anyInUse),
+            Item("Stop using all devices on this server", () => c.StopUsingAllAsync(s), enabled: anyInUse),
             Item("Auto-use all devices on this server", () => c.RunAsync(x => x.AutoUseHubAsync(s.Name), "Auto-use"), allAuto),
             new ToolStripSeparator(),
             Item("All device info (table)…", () => { Dialogs.DeviceTable(s); return Task.CompletedTask; }, enabled: s.Devices.Count > 0),
@@ -81,29 +155,61 @@ public static class Menus
     public static ToolStripItem[] Tools(Controller c)
     {
         var st = c.State;
-        bool online = st != null;
-        return new ToolStripItem[]
+        var items = new List<ToolStripItem>
         {
-            Item("Auto-find servers", () => c.RunAsync(x => x.ToggleAutoFindAsync(), "Auto-find"), st?.AutoFind == true, online),
-            Item("Auto-use all devices", () => c.RunAsync(x => x.ToggleAutoUseAllAsync(), "Auto-use all"), st?.AutoUseAll == true, online),
-            Item("Reverse lookup", () => c.RunAsync(x => x.ToggleReverseAsync(), "Reverse lookup"), st?.ReverseLookup == true, online),
-            Item("Reverse SSL lookup", () => c.RunAsync(x => x.ToggleSslReverseAsync(), "Reverse SSL lookup"), st?.ReverseSslLookup == true, online),
-            new ToolStripSeparator(),
+            Item("Specify servers…", () => Dialogs.ServersAsync(c)),
             Item("Show local USB in Device Manager", () => c.SetShowLocalUsbAsync(!c.Settings.ShowLocalUsb), c.Settings.ShowLocalUsb),
             new ToolStripSeparator(),
-            Item("Specify servers…", () => Dialogs.HubsAsync(c), enabled: online),
-            Item("Licenses…", () => Dialogs.LicensesAsync(c), enabled: online),
-            Item("Clear all auto-use settings", () => c.RunAsync(x => x.AutoUseClearAllAsync(), "Auto-use"), enabled: online),
-            new ToolStripSeparator(),
-            Item("Stop using all devices", () => c.RunAsync(x => x.StopUsingAllLocalAsync(), "Stop using all"), enabled: st?.InUseCount > 0),
-            Item("Show original VirtualHere window", () => c.ShowOriginalClientAsync()),
-            Item("Shut down VirtualHere client", async () =>
-            {
-                if (Dialogs.Message("Disconnect from all servers and shut down the VirtualHere client?", "VirtualHere",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                    await c.ShutdownClientAsync();
-            }, enabled: online),
+            Item("Stop using all devices", () => c.StopUsingAllAsync(), enabled: st.InUseCount > 0),
         };
+
+        // The options of the VirtualHere client, only if there is one on this PC
+        if (c.VhInstalled)
+        {
+            bool online = c.VhOnline;
+            var vh = new ToolStripMenuItem("VirtualHere client");
+            vh.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                Item("Auto-find servers", () => c.RunAsync(x => x.ToggleAutoFindAsync(), "Auto-find"), st.AutoFind, online),
+                Item("Auto-use all devices", () => c.RunAsync(x => x.ToggleAutoUseAllAsync(), "Auto-use all"), st.AutoUseAll, online),
+                Item("Reverse lookup", () => c.RunAsync(x => x.ToggleReverseAsync(), "Reverse lookup"), st.ReverseLookup, online),
+                Item("Reverse SSL lookup", () => c.RunAsync(x => x.ToggleSslReverseAsync(), "Reverse SSL lookup"), st.ReverseSslLookup, online),
+                new ToolStripSeparator(),
+                Item("Licenses…", () => Dialogs.LicensesAsync(c), enabled: online),
+                Item("Clear all auto-use settings", () => c.RunAsync(x => x.AutoUseClearAllAsync(), "Auto-use"), enabled: online),
+                new ToolStripSeparator(),
+                Item("Show original VirtualHere window", () => c.ShowOriginalClientAsync()),
+                Item("Shut down VirtualHere client", async () =>
+                {
+                    if (Dialogs.Message("Disconnect from all servers and shut down the VirtualHere client?", "VirtualHere",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        await c.ShutdownClientAsync();
+                }, enabled: online),
+            });
+            items.Add(new ToolStripSeparator());
+            items.Add(vh);
+        }
+
+        items.Add(new ToolStripSeparator());
+        items.Add(Item("Locate VirtualHere client…", () =>
+        {
+            var path = PickExe("Locate the VirtualHere client (vhui64.exe)", "VirtualHere client|vhui*.exe|All executables|*.exe", c.ClientPath);
+            if (path != null) { c.Settings.ClientPath = path; c.Settings.Save(); }
+            return Task.CompletedTask;
+        }));
+        items.Add(Item("Locate usbip.exe…", () =>
+        {
+            var path = PickExe("Locate the USB/IP client (usbip.exe of usbip-win2)", "USB/IP client|usbip.exe|All executables|*.exe", c.IpMonitor.ExePath);
+            if (path != null) c.SetUsbIpPath(path);
+            return Task.CompletedTask;
+        }));
+        return items.ToArray();
+    }
+
+    private static string? PickExe(string title, string filter, string? current)
+    {
+        using var dlg = new OpenFileDialog { Title = title, Filter = filter, FileName = current ?? "" };
+        return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
     }
 
     // ---- the PC's own USB tree (Device Manager, "Local PC") ----------------------------------------------------

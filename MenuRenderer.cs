@@ -1,6 +1,6 @@
 using System.Drawing.Drawing2D;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// The stock menu renderer sizes the submenu arrow from a DPI that WinForms only updates on some change events, so after

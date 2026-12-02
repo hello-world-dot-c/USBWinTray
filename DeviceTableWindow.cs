@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// One table with the details of a list of devices: all devices of a VirtualHere server, or the devices below a hub or
@@ -22,7 +22,8 @@ public sealed class DeviceTableWindow : DpiForm
     private int _widthsDpi;                 // DPI the column widths are expressed in once the user may resize them
     private bool _userSized, _settingWidths; // the user dragged a column (otherwise the widths just fit the content)
 
-    public DeviceTableWindow(VhServer server) : this(server.Name + " – devices", ServerColumns, ServerRows(server)) { }
+    public DeviceTableWindow(UsbServer server) : this(server.Name + " – devices",
+        server.IsUsbIp ? UsbIpColumns : ServerColumns, server.IsUsbIp ? UsbIpRows(server) : ServerRows(server)) { }
 
     /// <summary>The devices at and below the given local nodes (hubs themselves are not listed).</summary>
     public static DeviceTableWindow ForLocal(string title, IEnumerable<LocalUsbNode> below) =>
@@ -34,7 +35,17 @@ public sealed class DeviceTableWindow : DpiForm
     private static readonly string[] LocalColumns =
         { "Device", "Vendor", "Vendor ID", "Product ID", "Serial", "Connected to", "Port", "Interfaces", "COM port", "Driver", "Status", "Instance ID" };
 
-    private static IEnumerable<string[]> ServerRows(VhServer server)
+    private static readonly string[] UsbIpColumns =
+        { "Device", "Vendor", "Product", "Vendor ID", "Product ID", "Bus ID", "Speed", "Interfaces", "In use by", "Path on server" };
+
+    private static IEnumerable<string[]> UsbIpRows(UsbServer server)
+    {
+        foreach (var d in server.Devices)
+            yield return new[] { d.DisplayName, d.Vendor, d.Product.Trim(), $"0x{d.VendorId:x4}", $"0x{d.ProductId:x4}", d.BusId,
+                UsbIp.SpeedText(d.Speed), d.Interfaces, d.InUseByMe ? "You" : "No one", d.SysPath };
+    }
+
+    private static IEnumerable<string[]> ServerRows(UsbServer server)
     {
         foreach (var d in server.Devices)
         {
@@ -63,7 +74,7 @@ public sealed class DeviceTableWindow : DpiForm
     private DeviceTableWindow(string title, string[] columns, IEnumerable<string[]> rows)
     {
         Text = title;
-        _kind = ReferenceEquals(columns, ServerColumns) ? "server" : "local";
+        _kind = ReferenceEquals(columns, ServerColumns) ? "server" : ReferenceEquals(columns, UsbIpColumns) ? "usbip" : "local";
         Remembered.TryGetValue(_kind, out _layout);
         FormBorderStyle = FormBorderStyle.Sizable;
         StartPosition = FormStartPosition.Manual;

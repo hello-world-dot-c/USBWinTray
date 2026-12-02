@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 public enum LocalKind { RootHub, Hub, Device }
 
@@ -34,7 +34,7 @@ public sealed class LocalUsbNode
 
 /// <summary>
 /// The PC's own USB hubs and devices, read through the Windows device tree (CfgMgr32): no administrator rights, no extra
-/// packages, ~25 ms for a full walk. Devices attached through VirtualHere show up under VirtualHere's virtual host
+/// packages, ~25 ms for a full walk. Devices attached through VirtualHere or USB/IP show up under a virtual host
 /// controller; that controller is skipped, those devices are already listed under their server.
 /// </summary>
 public static class LocalUsb
@@ -58,7 +58,7 @@ public static class LocalUsb
                 var hcDesc = Cm.Prop(hc, Cm.DESC);
                 var hcId = Cm.Id(hc);
                 if (hcDesc.Contains("VirtualHere", StringComparison.OrdinalIgnoreCase) || hcId.StartsWith(@"ROOT\USB", StringComparison.OrdinalIgnoreCase))
-                    continue;                                               // VirtualHere's virtual controller
+                    continue;                                               // the virtual controllers of VirtualHere and USB/IP
                 // "PCI bus 0, device 20, function 0" -> "PCI 0:20.0": the long controller name goes into the info dialog
                 var loc = Regex.Match(Cm.Prop(hc, Cm.LOCATION), @"bus (\d+), device (\d+), function (\d+)");
                 var short_ = loc.Success ? $" [PCI {loc.Groups[1].Value}:{loc.Groups[2].Value}.{loc.Groups[3].Value}]" : "";

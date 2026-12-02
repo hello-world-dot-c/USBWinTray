@@ -3,77 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Xml.Linq;
 
-namespace VirtualHereTray;
-
-public enum DeviceState { Unknown = 0, Available = 1, Connecting = 2, InUseByMe = 3, InUseByOther = 4, Unavailable = 5 }
-
-public sealed class VhDevice
-{
-    public string Address = "";          // e.g. "WORKBENCH.104"
-    public string Vendor = "";
-    public string Product = "";
-    public string Nickname = "";
-    public string Serial = "";
-    public string BoundClient = "";
-    public string ClientId = "";         // "(user)" of whoever holds the device
-    public string BoundIp = "";
-    public string AutoUse = "not-set";
-    public string ComPort = "";
-    public int VendorId, ProductId;
-    public int InterfaceClass, InterfaceSubClass, InterfaceProtocol;
-    public int NumPorts;
-    public DeviceState State;
-    public string DevId = "";            // the id part of the address, same on every entry of a duplicated server
-    public string BoundUuid = "";
-    public string ReleaseAddress = "";   // address to use for "stop using" (differs only when held via a hidden duplicate entry)
-
-    public string DisplayName => !string.IsNullOrWhiteSpace(Nickname) ? Nickname.Trim() : Product.Trim();
-    public bool AutoUseEnabled => !string.IsNullOrEmpty(AutoUse) && AutoUse != "not-set";
-    public bool InUseByMe => State == DeviceState.InUseByMe;
-
-    /// <summary>Who holds the device, e.g. "Alex at LAB-PC" (empty if unknown or hidden by the server).</summary>
-    public string HolderText
-    {
-        get
-        {
-            var user = ClientId.Trim().Trim('(', ')').Trim();
-            var host = !string.IsNullOrWhiteSpace(BoundClient) ? BoundClient.Trim() : BoundIp;
-            if (user.Length > 0 && host.Length > 0) return $"{user} at {host}";
-            return user.Length > 0 ? user : host;
-        }
-    }
-
-    /// <summary>The original client's wording: "In use by Alex at LAB-PC".</summary>
-    public string InUseByText => HolderText.Length > 0 ? "In use by " + HolderText : "In use by another client";
-}
-
-public sealed class VhServer
-{
-    public string Name = "";
-    public string Host = "";
-    public string Hostname = "";
-    public int Port;
-    public int ConnectionState;          // 3 = logged in / connected
-    public bool Error;
-    public int MaxDevices;               // license limit (0 = unlimited)
-    public string Serial = "";
-    public string ConnUuid = "";
-    public int ConnectionId;
-    public List<VhDevice> Devices = new();
-
-    public bool Connected => ConnectionState == 3 && !Error;
-    // The address prefix VirtualHere uses in "<hostname>.<id>" device addresses.
-    public string AddressPrefix => Hostname;
-}
-
-public sealed class VhState
-{
-    public List<VhServer> Servers = new();
-    public bool AutoFind, AutoUseAll, ReverseLookup, ReverseSslLookup;
-    public bool RunningAsService;
-    public IEnumerable<VhDevice> AllDevices => Servers.SelectMany(s => s.Devices);
-    public int InUseCount => AllDevices.Count(d => d.InUseByMe);
-}
+namespace USBWinTray;
 
 /// <summary>
 /// Talks to a running VirtualHere client through its documented IPC named pipe (\\.\pipe\vhclient),
@@ -96,6 +26,7 @@ public sealed class VhClient
     private static string DemoReply(string command) =>
         command.StartsWith("DEVICE INFO,") || command.StartsWith("SERVER INFO,")
             ? string.Join("\n", "NAME: Demo", "STATE: Logged in", "ADDRESS: " + command[(command.IndexOf(',') + 1)..], "IN USE BY: NO ONE", "(demo data)")
+            : command == "MANUAL HUB LIST" ? "WORKBENCH:7575\nlab-pi.local:7575"
             : "OK";
 
     public async Task<string> SendAsync(string command, int timeoutMs = 8000)
@@ -147,7 +78,7 @@ public sealed class VhClient
         return false;
     }
 
-    public async Task<VhState> GetStateAsync()
+    public async Task<UsbState> GetStateAsync()
     {
         var xml = await SendAsync("GET CLIENT STATE");
         var state = ParseState(xml);
@@ -189,9 +120,9 @@ public sealed class VhClient
         catch { return ""; }
     }
 
-    public static VhState ParseState(string xml)
+    public static UsbState ParseState(string xml)
     {
-        var state = new VhState();
+        var state = new UsbState();
         var start = xml.IndexOf("<state", StringComparison.Ordinal);
         if (start < 0) return state;
         var root = XDocument.Parse(xml[start..]).Root!;
@@ -199,7 +130,7 @@ public sealed class VhClient
         {
             var ce = se.Element("connection");
             if (ce == null) continue;
-            var server = new VhServer
+            var server = new UsbServer
             {
                 Name = S(ce, "serverName"),
                 Host = S(ce, "host"),
@@ -215,7 +146,7 @@ public sealed class VhClient
             if (string.IsNullOrWhiteSpace(server.Name)) server.Name = server.Hostname;
             foreach (var de in se.Descendants("device"))
             {
-                var d = new VhDevice
+                var d = new UsbDevice
                 {
                     Address = server.Hostname + "." + S(de, "address"),
                     Vendor = S(de, "vendor").Trim(),
@@ -256,9 +187,9 @@ public sealed class VhClient
     /// always through the same connection: the connected entry with the lowest connection id. A device that is
     /// held through the other entry is released through that entry.
     /// </summary>
-    private static List<VhServer> Consolidate(List<VhServer> all)
+    private static List<UsbServer> Consolidate(List<UsbServer> all)
     {
-        var result = new List<VhServer>();
+        var result = new List<UsbServer>();
         foreach (var group in all.GroupBy(sv => string.IsNullOrEmpty(sv.Serial) ? Guid.NewGuid().ToString() : sv.Serial))
         {
             var members = group.ToList();

@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.Win32;
 using Timer = System.Windows.Forms.Timer;
 
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 public sealed class Settings
 {
@@ -12,19 +12,29 @@ public sealed class Settings
     public bool AutoStartClient { get; set; } = true;
     public bool HideClientWindow { get; set; } = true;
     public bool ShowLocalUsb { get; set; }          // Device Manager: also show this PC's own USB hubs and devices
+    public string? UsbIpPath { get; set; }          // usbip.exe of the USB/IP client, if it is not where it is looked for
+    public List<UsbIpServerConfig> UsbIpServers { get; set; } = new();
+    public Dictionary<string, string> UsbIpNames { get; set; } = new();     // device nicknames: "usbip:host:port/busid" -> name
 
     private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VirtualHereTray", "settings.json");
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray", "settings.json");
 
     public static Settings Load()
     {
-        try { if (File.Exists(FilePath)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new(); }
+        try
+        {
+            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
+            // first start: take over the settings of VirtualHereTray, the app this one grew out of
+            var old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VirtualHereTray", "settings.json");
+            if (File.Exists(old)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(old)) ?? new();
+        }
         catch { }
         return new();
     }
 
     public void Save()
     {
+        if (Controller.Demo) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
@@ -34,13 +44,68 @@ public sealed class Settings
     }
 }
 
-/// <summary>Owns the VirtualHere connection, the polled state, and every action the UI can trigger.</summary>
+/// <summary>
+/// Owns the connections to the VirtualHere client and the USB/IP servers, the polled state, and every action the UI can
+/// trigger. Either kind of software may be missing: whatever is available is used, the rest stays out of the way.
+/// </summary>
 public sealed class Controller
 {
     public readonly VhClient Client = new();
     public readonly Settings Settings = Settings.Load();
-    public VhState? State { get; private set; }
+    public readonly UsbIpMonitor IpMonitor;
+
+    /// <summary>Servers and devices from VirtualHere and USB/IP together. Never null.</summary>
+    public UsbState State { get; private set; } = new();
+    /// <summary>Why the VirtualHere client cannot be reached (null if it can, or if there is none on this PC).</summary>
     public string? Error { get; private set; }
+
+    private UsbState? _vh;                                  // the last state the VirtualHere client reported (null = not reachable)
+    private List<UsbServer> _demoIp = new();
+    private string? _vhPath;
+    private DateTime _vhPathChecked = DateTime.MinValue;
+
+    public Controller() { IpMonitor = new UsbIpMonitor(Settings); }
+
+    /// <summary>The VirtualHere client is reachable right now.</summary>
+    public bool VhOnline => _vh != null;
+
+    /// <summary>There is a VirtualHere client on this PC (found, configured or running), whether or not it is running now.</summary>
+    public bool VhInstalled => VhClient.IsBackendRunning() || FindVhPath() != null;
+
+    /// <summary>The USB/IP client (usbip.exe of usbip-win2) is installed.</summary>
+    public bool UsbIpInstalled => Demo || IpMonitor.ExePath != null;
+
+    private string? FindVhPath()
+    {
+        if (_vhPath != null && File.Exists(_vhPath)) return _vhPath;
+        if (DateTime.UtcNow - _vhPathChecked > TimeSpan.FromSeconds(30))
+        {
+            _vhPathChecked = DateTime.UtcNow;
+            _vhPath = VhClient.FindBackendPath(Settings.ClientPath);
+        }
+        return _vhPath;
+    }
+
+    /// <summary>Combines what VirtualHere and USB/IP reported into <see cref="State"/>.</summary>
+    private void Compose()
+    {
+        var s = new UsbState();
+        if (_vh != null)
+        {
+            s.Servers.AddRange(_vh.Servers);
+            s.AutoFind = _vh.AutoFind; s.AutoUseAll = _vh.AutoUseAll;
+            s.ReverseLookup = _vh.ReverseLookup; s.ReverseSslLookup = _vh.ReverseSslLookup; s.RunningAsService = _vh.RunningAsService;
+        }
+        s.Servers.AddRange(Demo ? _demoIp : IpMonitor.Servers);
+        State = s;
+    }
+
+    private void Publish()
+    {
+        Compose();
+        var sig = Signature(State, Error);
+        if (sig != _signature) { _signature = sig; Changed?.Invoke(); }
+    }
 
     public event Action? Changed;
     public event Action? LocalUsbSettingChanged;        // the "show local USB in Device Manager" option was switched
@@ -131,10 +196,14 @@ public sealed class Controller
     {
         if (Demo)
         {
-            State = VhClient.ParseState(DemoData.Xml());
-            State.AutoFind = true;
-            DeviceLog.NoteVh(State);
+            _vh = VhClient.ParseState(DemoData.Xml());
+            _vh.AutoFind = true;
+            _demoIp = DemoData.UsbIpServers();
+            Settings.UsbIpServers.Add(new UsbIpServerConfig { Host = "192.168.1.121", Name = "garage-pi" });    // in memory: demo never saves
+            DeviceLog.NoteVh(_vh);
+            DeviceLog.NoteUsbIp(_demoIp);
             if (Settings.ShowLocalUsb) StartLocal();
+            Compose();
             Changed?.Invoke();
             return;
         }
@@ -146,7 +215,8 @@ public sealed class Controller
 
     private async Task StartupAsync()
     {
-        if (!VhClient.IsBackendRunning() && Settings.AutoStartClient) await LaunchBackendAsync();
+        // The VirtualHere client is only started if there is one on this PC; without it the app just does USB/IP.
+        if (!VhClient.IsBackendRunning() && Settings.AutoStartClient && VhInstalled) await LaunchBackendAsync();
         await RefreshAsync();
     }
 
@@ -154,27 +224,46 @@ public sealed class Controller
 
     // ---- state polling -------------------------------------------------------------------
 
-    public async Task RefreshAsync()
+    /// <summary>Refreshes both kinds of servers (each at its own pace, neither waits for the other).</summary>
+    public Task RefreshAsync() => Demo ? Task.CompletedTask : Task.WhenAll(RefreshVhAsync(), RefreshUsbIpAsync());
+
+    private async Task RefreshVhAsync()
     {
-        if (Demo) return;
         if (_refreshing) return;
         _refreshing = true;
         try
         {
-            VhState? st = null; string? err = null;
-            try { st = await Client.GetStateAsync(); }
-            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or System.Xml.XmlException)
+            UsbState? st = null; string? err = null;
+            if (VhClient.IsBackendRunning())
             {
-                Log(ex);
-                err = _launching ? "Starting VirtualHere client…" : "VirtualHere client is not running";
+                try { st = await Client.GetStateAsync(); }
+                catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or System.Xml.XmlException)
+                {
+                    Log(ex);
+                    err = _launching ? "Starting VirtualHere client…" : "VirtualHere client is not running";
+                }
             }
-            State = st; Error = err;
+            else if (_launching) err = "Starting VirtualHere client…";
+            else if (VhInstalled) err = "VirtualHere client is not running";
+            // else: there is no VirtualHere client on this PC, which is fine and nothing to report
+
+            _vh = st; Error = err;
             DeviceLog.NoteVh(st);
             Watchdog(st != null);
-            var sig = Signature(st, err);
-            if (sig != _signature) { _signature = sig; Changed?.Invoke(); }
+            Publish();
         }
         finally { _refreshing = false; }
+    }
+
+    /// <summary>Asks the USB/IP servers for their devices and the USB/IP client for what is attached.</summary>
+    public async Task RefreshUsbIpAsync(bool force = false)
+    {
+        if (Demo) return;
+        try { await IpMonitor.RefreshAsync(force); }
+        catch (Exception ex) { Log(ex); return; }
+        if (!IpMonitor.Ready) return;
+        DeviceLog.NoteUsbIp(IpMonitor.Servers);
+        Publish();
     }
 
     // ---- keeping the client alive --------------------------------------------------------
@@ -196,7 +285,7 @@ public sealed class Controller
             return;
         }
         _wasUp = false;
-        if (_launching || _suppressRestart || !Settings.AutoStartClient) return;
+        if (_launching || _suppressRestart || !Settings.AutoStartClient || !VhInstalled) return;
         if (_restartAttempts >= MaxRestartAttempts || DateTime.UtcNow < _nextRestart) return;
         _restartAttempts++;
         _nextRestart = DateTime.UtcNow.AddSeconds(Math.Min(300, 5 * Math.Pow(2, _restartAttempts - 1)));
@@ -230,7 +319,7 @@ public sealed class Controller
     {
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VirtualHereTray");
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray");
             Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, "dpi.log");
             if (File.Exists(file) && new FileInfo(file).Length > 200_000) File.Delete(file);
@@ -243,23 +332,23 @@ public sealed class Controller
     {
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VirtualHereTray");
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray");
             Directory.CreateDirectory(dir);
             File.WriteAllText(Path.Combine(dir, "last-error.txt"), DateTime.Now + "\n" + ex);
         }
         catch { }
     }
 
-    private static string Signature(VhState? s, string? err)
+    private string Signature(UsbState s, string? err)
     {
-        if (s == null) return "E:" + err;
         var sb = new System.Text.StringBuilder();
+        sb.Append(err).Append(VhOnline).Append(IpMonitor.ExePath != null);
         sb.Append(s.AutoFind).Append(s.AutoUseAll).Append(s.ReverseLookup).Append(s.ReverseSslLookup);
         foreach (var srv in s.Servers)
         {
-            sb.Append('|').Append(srv.Name).Append(srv.ConnectionState).Append(srv.Error);
+            sb.Append('|').Append(srv.Kind).Append(srv.Serial).Append(srv.Name).Append(srv.ConnectionState).Append(srv.Error).Append(srv.ErrorText);
             foreach (var d in srv.Devices)
-                sb.Append(';').Append(d.Address).Append(d.DisplayName).Append((int)d.State).Append(d.HolderText).Append(d.AutoUse).Append(d.ComPort);
+                sb.Append(';').Append(d.Address).Append(d.DisplayName).Append((int)d.State).Append(d.HolderText).Append(d.AutoUse).Append(d.ComPort).Append(d.HubPort);
         }
         return sb.ToString();
     }
@@ -278,7 +367,7 @@ public sealed class Controller
         return result;
     }
 
-    public Task ToggleDeviceAsync(VhDevice d)
+    public Task ToggleDeviceAsync(UsbDevice d)
     {
         if (Demo)       // in demo mode a click just flips the device between free and used
         {
@@ -288,6 +377,7 @@ public sealed class Controller
             Changed?.Invoke();
             return Task.CompletedTask;
         }
+        if (d.IsUsbIp) return ToggleUsbIpAsync(d);
         switch (d.State)
         {
             case DeviceState.InUseByMe:
@@ -302,7 +392,7 @@ public sealed class Controller
     }
 
     /// <summary>Forces a device held by another client to be released, then re-reads the state to see whether it worked.</summary>
-    public async Task DisconnectUserAsync(VhDevice d)
+    public async Task DisconnectUserAsync(UsbDevice d)
     {
         var holder = d.HolderText.Length > 0 ? d.HolderText : "another client";
         if (Dialogs.Message($"\"{d.DisplayName}\" is in use by {holder}.\n\nDisconnect it from that user? Whatever they are doing with the device is interrupted.",
@@ -314,20 +404,109 @@ public sealed class Controller
     }
 
     /// <summary>Uses every free device on a server, one after the other, and reports the ones that failed.</summary>
-    public async Task UseAllAsync(VhServer s)
+    public async Task UseAllAsync(UsbServer s)
     {
         var failed = new List<string>();
         foreach (var d in s.Devices.Where(d => d.State == DeviceState.Available).ToList())
         {
             string r;
-            try { r = (await Client.UseAsync(d.Address)).Trim(); } catch (Exception ex) { r = "ERROR: " + ex.Message; }
+            try
+            {
+                r = s.IsUsbIp ? await IpMonitor.AttachAsync(s, d) : (await Client.UseAsync(d.Address)).Trim();
+                if (s.IsUsbIp && r.Length == 0) r = "OK";
+            }
+            catch (Exception ex) { r = "ERROR: " + ex.Message; }
             if (!r.Equals("OK", StringComparison.OrdinalIgnoreCase)) failed.Add($"{d.DisplayName}: {r}");
         }
         if (failed.Count > 0) Notify?.Invoke("Could not use all devices on " + s.Name, string.Join("\n", failed), true);
         await RefreshAsync();
+        if (s.IsUsbIp) await RefreshUsbIpAsync(force: true);
     }
 
-    public VhServer? ServerOf(VhDevice d) => State?.Servers.FirstOrDefault(s => s.Devices.Contains(d));
+    /// <summary>Stops using every device in use on a server, or on all servers if none is given.</summary>
+    public async Task StopUsingAllAsync(UsbServer? server = null)
+    {
+        var servers = server != null ? new[] { server } : State.Servers.ToArray();
+        var failed = new List<string>();
+        foreach (var s in servers)
+            foreach (var d in s.Devices.Where(d => d.InUseByMe).ToList())
+            {
+                try
+                {
+                    if (!s.IsUsbIp) await Client.StopUsingAsync(d.ReleaseAddress);
+                    else if (await IpMonitor.DetachAsync(d) is { Length: > 0 } error) failed.Add($"{d.DisplayName}: {error}");
+                }
+                catch (Exception ex) { failed.Add($"{d.DisplayName}: {ex.Message}"); }
+            }
+        if (failed.Count > 0) Notify?.Invoke("Could not stop using all devices", string.Join("\n", failed), true);
+        await RefreshAsync();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    public UsbServer? ServerOf(UsbDevice d) => State.Servers.FirstOrDefault(s => s.Devices.Contains(d));
+
+    // ---- USB/IP ----------------------------------------------------------------------------------------------------------
+
+    private async Task ToggleUsbIpAsync(UsbDevice d)
+    {
+        var server = ServerOf(d);
+        if (server == null) return;
+        bool detach = d.State == DeviceState.InUseByMe;
+        string error;
+        try { error = detach ? await IpMonitor.DetachAsync(d) : await IpMonitor.AttachAsync(server, d); }
+        catch (Exception ex) { error = ex.Message; }
+        if (error.Length > 0) Notify?.Invoke((detach ? "Could not stop using " : "Could not use ") + d.DisplayName, error, true);
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    /// <summary>Adds a USB/IP server to the list (false if it is already there).</summary>
+    public async Task<bool> AddUsbIpServerAsync(string host, int port)
+    {
+        if (Settings.UsbIpServers.Any(c => c.Key == UsbIp.Key(host, port))) return false;
+        Settings.UsbIpServers.Add(new UsbIpServerConfig { Host = host, Port = port });
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+        return true;
+    }
+
+    public async Task RemoveUsbIpServerAsync(string key)
+    {
+        Settings.UsbIpServers.RemoveAll(c => c.Key == key);
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    public async Task RemoveAllUsbIpServersAsync()
+    {
+        Settings.UsbIpServers.Clear();
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    public async Task RenameUsbIpServerAsync(UsbServer server, string name)
+    {
+        var cfg = Settings.UsbIpServers.FirstOrDefault(c => c.Key == server.Serial);
+        if (cfg == null) return;
+        cfg.Name = name.Trim() == cfg.Host ? "" : name.Trim();
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    /// <summary>Gives a USB/IP device a nickname (empty text removes it); USB/IP itself only knows vendor and product ids.</summary>
+    public async Task RenameUsbIpDeviceAsync(UsbServer server, UsbDevice device, string nickname)
+    {
+        var key = server.Serial + "/" + device.BusId;
+        if (string.IsNullOrWhiteSpace(nickname)) Settings.UsbIpNames.Remove(key); else Settings.UsbIpNames[key] = nickname.Trim();
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    public void SetUsbIpPath(string path)
+    {
+        Settings.UsbIpPath = path;
+        Settings.Save();
+        _ = RefreshUsbIpAsync(force: true);
+    }
 
     // ---- the real VirtualHere client process ---------------------------------------------
 
@@ -341,7 +520,7 @@ public sealed class Controller
     public async Task LaunchBackendAsync(bool visible = false)
     {
         var path = ClientPath;
-        if (path == null) { Error = "VirtualHere client not found"; Notify?.Invoke("VirtualHere", "Could not find vhui64.exe. Set its location from the tray menu.", true); return; }
+        if (path == null) { Error = "VirtualHere client not found"; Notify?.Invoke("VirtualHere", "Could not find vhui64.exe. Use Tools → Locate VirtualHere client… to tell the app where it is.", true); return; }
         _launching = true;
         try
         {
@@ -357,10 +536,10 @@ public sealed class Controller
 
     private static void StartOnHiddenDesktop(string exe)
     {
-        var desk = CreateDesktopW("VirtualHereTrayHidden", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /* GENERIC_ALL */, IntPtr.Zero);
+        var desk = CreateDesktopW("USBWinTrayHidden", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /* GENERIC_ALL */, IntPtr.Zero);
         if (desk == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         // The desktop handle is deliberately left open: it must outlive the client process.
-        var si = new STARTUPINFO { lpDesktop = @"WinSta0\VirtualHereTrayHidden" };
+        var si = new STARTUPINFO { lpDesktop = @"WinSta0\USBWinTrayHidden" };
         si.cb = Marshal.SizeOf(si);
         if (!CreateProcessW(null, "\"" + exe + "\"", IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero,
                 Path.GetDirectoryName(exe), ref si, out var pi))
@@ -431,13 +610,13 @@ public sealed class Controller
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool StartWithWindows
     {
-        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("VirtualHereTray") != null; }
+        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("USBWinTray") != null; }
         set
         {
             using var k = Registry.CurrentUser.OpenSubKey(RunKey, true);
             if (k == null) return;
-            if (value) k.SetValue("VirtualHereTray", "\"" + Environment.ProcessPath + "\"");
-            else k.DeleteValue("VirtualHereTray", false);
+            if (value) k.SetValue("USBWinTray", "\"" + Environment.ProcessPath + "\"");
+            else k.DeleteValue("USBWinTray", false);
         }
     }
 }

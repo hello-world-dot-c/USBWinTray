@@ -1,4 +1,4 @@
-namespace VirtualHereTray;
+namespace USBWinTray;
 
 /// <summary>
 /// All dialogs scale themselves explicitly. Sizes are written in 96-dpi units and run through <c>U</c>, which
@@ -130,42 +130,93 @@ public static class Dialogs
         dlg.ShowDialog();
     }
 
-    /// <summary>"Specify Hubs": manage the manually specified servers (MANUAL HUB ADD/REMOVE).</summary>
-    public static async Task HubsAsync(Controller c)
+    private sealed record ServerEntry(ServerKind Kind, string Address, string Key)
+    {
+        public override string ToString() => $"{Address}    –  {(Kind == ServerKind.UsbIp ? "USB/IP" : "VirtualHere")}";
+    }
+
+    /// <summary>
+    /// "Specify Servers": the servers added by hand, of both kinds. VirtualHere servers are kept by the VirtualHere client
+    /// (MANUAL HUB ADD/REMOVE), USB/IP servers by this app, which cannot discover them by itself.
+    /// </summary>
+    public static async Task ServersAsync(Controller c)
     {
         ListBox? list = null;
         TextBox? add = null;
+        ComboBox? type = null;
         async Task Reload()
         {
-            var text = await c.Client.ManualHubListAsync();
             list!.Items.Clear();
-            foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                list.Items.Add(line);
+            foreach (var s in c.Settings.UsbIpServers)
+                list.Items.Add(new ServerEntry(ServerKind.UsbIp, s.Port == UsbIp.DefaultPort ? s.Host : $"{s.Host}:{s.Port}", s.Key));
+            if (c.VhOnline)
+            {
+                var text = await c.Client.ManualHubListAsync();
+                foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    list.Items.Add(new ServerEntry(ServerKind.VirtualHere, line, line));
+            }
         }
         using var dlg = Make("Specify Servers", (f, U) =>
         {
-            f.ClientSize = new Size(U(400), U(290));
-            var lbl = new Label { Text = "Servers added manually (host[:port] or EasyFind address):", Left = U(12), Top = U(10), Width = U(376), Height = U(20), AutoSize = false };
-            list = new ListBox { Left = U(12), Top = U(34), Width = U(376), Height = U(150) };
-            add = new TextBox { Left = U(12), Top = U(196), Width = U(268) };
-            var addBtn = Btn("Add", DialogResult.None, 288, 194, 100, U);
-            var rem = Btn("Remove selected", DialogResult.None, 12, 246, 130, U);
-            var remAll = Btn("Remove all", DialogResult.None, 148, 246, 90, U);
-            var close = Btn("Close", DialogResult.OK, 313, 246, 75, U);
-            f.Controls.AddRange(new Control[] { lbl, list, add, addBtn, rem, remAll, close });
+            f.ClientSize = new Size(U(440), U(338));
+            var lbl = new Label { Text = "Servers you added (host[:port]):", Left = U(12), Top = U(10), Width = U(416), Height = U(20), AutoSize = false };
+            list = new ListBox { Left = U(12), Top = U(34), Width = U(416), Height = U(150) };
+            add = new TextBox { Left = U(12), Top = U(197), Width = U(210) };
+            type = new ComboBox { Left = U(228), Top = U(197), Width = U(100), DropDownStyle = ComboBoxStyle.DropDownList };
+            type.Items.AddRange(new object[] { "USB/IP", "VirtualHere" });
+            // Default to the kind of software that is there; with both, the port in the address usually tells (3240 / 7575)
+            type.SelectedIndex = c.VhInstalled && !c.UsbIpInstalled ? 1 : 0;
+            var addBtn = Btn("Add", DialogResult.None, 338, 195, 90, U);
+            var hint = new Label { Left = U(12), Top = U(230), Width = U(416), Height = U(48), AutoSize = false, ForeColor = SystemColors.GrayText };
+            var rem = Btn("Remove selected", DialogResult.None, 12, 292, 130, U);
+            var remAll = Btn("Remove all", DialogResult.None, 148, 292, 90, U);
+            var close = Btn("Close", DialogResult.OK, 353, 292, 75, U);
+            f.Controls.AddRange(new Control[] { lbl, list, add, type, addBtn, hint, rem, remAll, close });
             f.AcceptButton = addBtn; f.CancelButton = close;
 
+            var notes = new List<string>();
+            if (!c.UsbIpInstalled) notes.Add("The USB/IP client (usbip-win2) was not found: USB/IP servers are listed, but their devices cannot be attached.");
+            if (!c.VhInstalled) notes.Add("No VirtualHere client was found on this PC.");
+            else if (!c.VhOnline) notes.Add("The VirtualHere client is not running: its servers are not shown.");
+            hint.Text = string.Join(" ", notes);
+
+            add.TextChanged += (_, _) =>
+            {
+                var t = add.Text.Trim();
+                if (t.EndsWith(":" + UsbIp.DefaultPort)) type.SelectedIndex = 0;
+                else if (t.EndsWith(":7575")) type.SelectedIndex = 1;
+            };
             addBtn.Click += async (_, _) =>
             {
                 var a = add.Text.Trim(); if (a.Length == 0) return;
-                await c.RunAsync(x => x.ManualHubAddAsync(a), "Could not add server");
+                if (type.SelectedIndex == 0)
+                {
+                    if (!UsbIp.TryParseAddress(a, out var host, out var port))
+                    { Message("That is not a valid address. Use a host name or IP address, optionally followed by :port (default " + UsbIp.DefaultPort + ").", "Specify Servers", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (!await c.AddUsbIpServerAsync(host, port)) { Message("That server is already in the list.", "Specify Servers", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                }
+                else
+                {
+                    if (!c.VhOnline) { Message(c.VhInstalled ? "The VirtualHere client is not running." : "No VirtualHere client was found on this PC.", "Specify Servers", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    await c.RunAsync(x => x.ManualHubAddAsync(a), "Could not add server");
+                }
                 add.Clear(); await Reload();
             };
             rem.Click += async (_, _) =>
             {
-                if (list.SelectedItem is string s) { await c.RunAsync(x => x.ManualHubRemoveAsync(s), "Could not remove server"); await Reload(); }
+                if (list.SelectedItem is not ServerEntry e) return;
+                if (e.Kind == ServerKind.UsbIp) await c.RemoveUsbIpServerAsync(e.Key);
+                else await c.RunAsync(x => x.ManualHubRemoveAsync(e.Key), "Could not remove server");
+                await Reload();
             };
-            remAll.Click += async (_, _) => { await c.RunAsync(x => x.ManualHubRemoveAllAsync(), "Could not remove servers"); await Reload(); };
+            remAll.Click += async (_, _) =>
+            {
+                if (list.Items.Count == 0) return;
+                if (Message("Remove all servers from the list?", "Specify Servers", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                await c.RemoveAllUsbIpServersAsync();
+                if (c.VhOnline) await c.RunAsync(x => x.ManualHubRemoveAllAsync(), "Could not remove servers");
+                await Reload();
+            };
             f.Shown += async (_, _) =>
             {
                 try { await Reload(); } catch (Exception ex) { Message(ex.Message); }
@@ -212,7 +263,7 @@ public static class Dialogs
     private static Size ScaleBy(this Size s, Func<int, int> U) => new(U(s.Width), U(s.Height));
 
     /// <summary>One table with the details of every device on a server (a DPI-following window, see DeviceTableWindow).</summary>
-    public static void DeviceTable(VhServer server)
+    public static void DeviceTable(UsbServer server)
     {
         using var w = new DeviceTableWindow(server);
         w.ShowNearDialog();
@@ -229,7 +280,7 @@ public static class Dialogs
     /// Replacement for MessageBox.Show that opens next to where the user clicked (MessageBox always
     /// centres on the screen) and stays fully visible.
     /// </summary>
-    public static DialogResult Message(string text, string caption = "VirtualHere", MessageBoxButtons buttons = MessageBoxButtons.OK,
+    public static DialogResult Message(string text, string caption = "USB WinTray", MessageBoxButtons buttons = MessageBoxButtons.OK,
         MessageBoxIcon icon = MessageBoxIcon.None, MessageBoxDefaultButton defaultButton = MessageBoxDefaultButton.Button1)
     {
         Icon? img = icon switch
