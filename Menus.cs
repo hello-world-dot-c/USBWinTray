@@ -52,15 +52,15 @@ public static class Menus
         return items.ToArray();
     }
 
-    /// <summary>"Remove device": stop using it, clear its auto-use settings, remove its custom names.</summary>
+    /// <summary>"Forget device": stop using it, clear its auto-use settings, remove its custom names.</summary>
     private static ToolStripMenuItem RemoveDevice(Controller c, UsbDevice d) =>
-        Item("Remove device", async () =>
+        Item("Forget device", async () =>
         {
             var what = d.IsUsbIp
                 ? "stop using it, and remove its custom name and the name and serial number read from it"
                 : "stop using it, clear its auto-use settings and remove its custom name";
-            if (Dialogs.Message($"Remove \"{d.DisplayName}\"?\n\nThis will {what}. The device itself stays on the server.",
-                    "Remove device", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            if (Dialogs.Message($"Forget \"{d.DisplayName}\"?\n\nThis will {what}. The device itself stays on the server.",
+                    "Forget device", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
                 await c.RemoveDeviceAsync(d);
         }, enabled: Controller.CanRemove(d));
 

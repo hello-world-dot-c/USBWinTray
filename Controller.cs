@@ -513,7 +513,7 @@ public sealed class Controller
         await RefreshUsbIpAsync(force: true);
     }
 
-    /// <summary>True if "Remove device" would change anything for this device.</summary>
+    /// <summary>True if "Forget device" would change anything for this device.</summary>
     public static bool CanRemove(UsbDevice d) =>
         d.State is DeviceState.InUseByMe or DeviceState.Connecting || !string.IsNullOrWhiteSpace(d.Nickname)
         || (d.IsUsbIp ? d.NameFromDevice : d.AutoUse is "device" or "devicePort" or "port");
