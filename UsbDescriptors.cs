@@ -12,6 +12,9 @@ public sealed class UsbDescriptorInfo
     public string Serial { get; set; } = "";
     public int VendorId { get; set; }
     public int ProductId { get; set; }
+    public string Interfaces { get; set; } = "";     // "ff/ff/ff, 08/06/50": class/subclass/protocol of every interface, from the configuration descriptor
+    public string Path { get; set; } = "";           // the device's path on the server (the server only tells it while the device is not attached)
+    public int Speed { get; set; }                   // 1 low, 2 full, 3 high, 4 wireless, 5 super
 }
 
 /// <summary>
@@ -109,38 +112,51 @@ public static class UsbDescriptors
             Manufacturer = iManufacturer == 0 ? "" : ReadString(h, c.Port, iManufacturer, lang),
             Product = iProduct == 0 ? "" : ReadString(h, c.Port, iProduct, lang),
             Serial = iSerial == 0 ? "" : ReadString(h, c.Port, iSerial, lang),
+            Interfaces = ReadInterfaces(h, c.Port),
         };
     }
 
     private static int FirstLanguage(SafeFileHandle h, uint port)
     {
-        var d = GetDescriptor(h, port, 0, 0);
+        var d = GetDescriptor(h, port, 3, 0, 0);
         return d != null && d.Length >= 4 ? d[2] | (d[3] << 8) : 0x0409;
     }
 
     private static string ReadString(SafeFileHandle h, uint port, int index, int lang)
     {
-        var d = GetDescriptor(h, port, index, lang);
+        var d = GetDescriptor(h, port, 3, index, lang);
         if (d == null || d.Length < 2) return "";
         int n = Math.Min(d[0], d.Length) - 2;
         return n <= 0 ? "" : Clean(Encoding.Unicode.GetString(d, 2, n & ~1));
     }
 
-    /// <summary>A GET_DESCRIPTOR(string) control request through the hub. The descriptor itself, or null.</summary>
-    private static byte[]? GetDescriptor(SafeFileHandle h, uint port, int index, int lang)
+    /// <summary>Class, subclass and protocol of the interfaces (first alternate setting) from the configuration descriptor.</summary>
+    private static string ReadInterfaces(SafeFileHandle h, uint port)
     {
-        const int header = 12, max = 255;
+        var head = GetDescriptor(h, port, 2, 0, 0, 9);
+        if (head == null || head.Length < 4) return "";
+        var d = GetDescriptor(h, port, 2, 0, 0, Math.Clamp(head[2] | (head[3] << 8), 9, 1024)) ?? head;
+        var list = new List<string>();
+        for (int o = 0; o + 9 <= d.Length && d[o] > 0; o += d[o])
+            if (d[o + 1] == 4 && d[o + 3] == 0) list.Add($"{d[o + 5]:x2}/{d[o + 6]:x2}/{d[o + 7]:x2}");
+        return string.Join(", ", list);
+    }
+
+    /// <summary>A GET_DESCRIPTOR control request through the hub (type 3 = string, 2 = configuration). The descriptor itself, or null.</summary>
+    private static byte[]? GetDescriptor(SafeFileHandle h, uint port, int type, int index, int lang, int max = 255)
+    {
+        const int header = 12;
         var req = new byte[header + max];
         BitConverter.GetBytes(port).CopyTo(req, 0);
         req[4] = 0x80;                                   // device to host, standard, device
         req[5] = 6;                                      // GET_DESCRIPTOR
-        BitConverter.GetBytes((ushort)((3 << 8) | index)).CopyTo(req, 6);     // string descriptor number
+        BitConverter.GetBytes((ushort)((type << 8) | index)).CopyTo(req, 6);
         BitConverter.GetBytes((ushort)lang).CopyTo(req, 8);
         BitConverter.GetBytes((ushort)max).CopyTo(req, 10);
         var res = new byte[req.Length];
         if (!DeviceIoControl(h, IoctlGetDescriptorFromNodeConnection, req, req.Length, res, res.Length, out int got, IntPtr.Zero)) return null;
         got -= header;
-        if (got < 2 || res[header + 1] != 3) return null;
+        if (got < 2 || res[header + 1] != type) return null;
         return res.AsSpan(header, Math.Min(got, max)).ToArray();
     }
 

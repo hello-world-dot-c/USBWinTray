@@ -291,6 +291,7 @@ public sealed class UsbIpMonitor
     private readonly Dictionary<string, (DateTime At, HashSet<string> Ips)> _dns = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<(int, int), (string Vendor, string Product)> Names = new();
     private readonly HashSet<(int, int)> _nameLookups = new();
+    private readonly Dictionary<string, UsbIpExported> _lastExport = new();       // "server/busid" -> what the server last listed (it stops listing a device while it is attached)
 
     private sealed class Poll { public DateTime Next; public List<UsbIpExported>? Devices; public bool Reachable; public string Error = ""; }
     private sealed record Target(string Host, int Port, string Name, bool Implicit) { public string Key => UsbIp.Key(Host, Port); }
@@ -382,8 +383,22 @@ public sealed class UsbIpMonitor
                 catch (Exception ex) when (ex is SocketException or IOException or TimeoutException or InvalidDataException or ArgumentException)
                 { return (t, devices: (List<UsbIpExported>?)null, error: UsbIpProtocol.Reason(ex)); }
             }));
+            bool remembered = false;
             foreach (var (t, devices, error) in polled)
             {
+                if (devices != null)
+                    foreach (var e in devices)
+                    {
+                        var id = t.Key + "/" + e.BusId;
+                        _lastExport[id] = e;
+                        // keep what is remembered about an attached device in step with what the server says while it is listed
+                        if (_settings.UsbIpDevices.TryGetValue(id, out var kept) && kept.VendorId == e.VendorId && kept.ProductId == e.ProductId
+                            && (kept.Path != e.Path || kept.Speed != e.Speed || kept.Interfaces != InterfacesText(e)))
+                        {
+                            kept.Path = e.Path; kept.Speed = e.Speed; kept.Interfaces = InterfacesText(e);
+                            remembered = true;
+                        }
+                    }
                 // A server that stops answering keeps the devices it had (shown as not connected) instead of emptying the tree.
                 _polls.TryGetValue(t.Key, out var before);
                 _polls[t.Key] = new Poll
@@ -392,6 +407,7 @@ public sealed class UsbIpMonitor
                     Next = DateTime.UtcNow.AddSeconds(devices != null ? 5 : 10),
                 };
             }
+            if (remembered) _settings.Save();
             foreach (var stale in _polls.Keys.Where(k => targets.All(t => t.Key != k)).ToList()) _polls.Remove(stale);
 
             if (exe != null) await LookUpNamesAsync(exe, targets);
@@ -432,12 +448,7 @@ public sealed class UsbIpMonitor
         {
             Names.TryGetValue((e.VendorId, e.ProductId), out var names);
             var d = NewDevice(t, e.BusId, e.VendorId, e.ProductId, names.Vendor, names.Product);
-            d.SysPath = e.Path; d.Speed = e.Speed;
-            d.InterfaceClass = e.Interfaces.Count > 0 ? e.Interfaces[0].Class : e.Class;
-            d.InterfaceSubClass = e.Interfaces.Count > 0 ? e.Interfaces[0].SubClass : e.SubClass;
-            d.InterfaceProtocol = e.Interfaces.Count > 0 ? e.Interfaces[0].Protocol : e.Protocol;
-            d.NumPorts = e.Interfaces.Count;
-            d.Interfaces = string.Join(", ", e.Interfaces.Select(i => $"{i.Class:x2}/{i.SubClass:x2}/{i.Protocol:x2}"));
+            ApplyExport(d, e);
             server.Devices.Add(d);
         }
         foreach (var a in mine)
@@ -451,6 +462,7 @@ public sealed class UsbIpMonitor
             }
             d.State = DeviceState.InUseByMe;
             d.HubPort = a.Port;
+            if (d.Speed == 0) d.Speed = SpeedFromText(a.Speed);
             if (_attachStates.TryGetValue($"{t.Key}/{a.BusId}#{a.Port}", out var st)) d.ComPort = st.Com;
         }
         return server;
@@ -475,7 +487,11 @@ public sealed class UsbIpMonitor
             if (own.Manufacturer.Length > 0) d.Vendor = own.Manufacturer;
             d.Serial = own.Serial;
             d.NameFromDevice = true;
+            if (own.Path.Length > 0) d.SysPath = own.Path;
+            if (own.Speed > 0) d.Speed = own.Speed;
+            if (own.Interfaces.Length > 0) ApplyInterfaces(d, own.Interfaces);
         }
+        if (_lastExport.TryGetValue(id, out var seen) && seen.VendorId == vid && seen.ProductId == pid) ApplyExport(d, seen);
         return d;
     }
 
@@ -510,8 +526,14 @@ public sealed class UsbIpMonitor
                 var (info, comPort) = await read;
                 if (info == null) continue;
                 st.Verified = true; st.Com = comPort;
-                if (!_settings.UsbIpDevices.TryGetValue(id, out var old) || old.Manufacturer != info.Manufacturer || old.Product != info.Product
-                    || old.Serial != info.Serial || old.VendorId != info.VendorId || old.ProductId != info.ProductId)
+                _settings.UsbIpDevices.TryGetValue(id, out var old);
+                if (old != null && (old.VendorId != info.VendorId || old.ProductId != info.ProductId)) old = null;
+                var seen = _lastExport.TryGetValue(id, out var x) && x.VendorId == a.VendorId && x.ProductId == a.ProductId ? x : null;
+                info.Path = seen?.Path ?? old?.Path ?? "";              // only the server knows the path, and it stops listing an attached device
+                info.Speed = seen?.Speed ?? SpeedFromText(a.Speed);
+                if (info.Interfaces.Length == 0) info.Interfaces = seen != null ? InterfacesText(seen) : old?.Interfaces ?? "";
+                if (old == null || old.Manufacturer != info.Manufacturer || old.Product != info.Product || old.Serial != info.Serial
+                    || old.Interfaces != info.Interfaces || old.Path != info.Path || old.Speed != info.Speed)
                 {
                     _settings.UsbIpDevices[id] = info;
                     changed = true;
@@ -525,6 +547,40 @@ public sealed class UsbIpMonitor
         }
         foreach (var gone in _attachStates.Keys.Where(k => !live.Contains(k)).ToList()) _attachStates.Remove(gone);
         if (changed) _settings.Save();
+    }
+
+    private static string InterfacesText(UsbIpExported e) => string.Join(", ", e.Interfaces.Select(i => $"{i.Class:x2}/{i.SubClass:x2}/{i.Protocol:x2}"));
+
+    /// <summary>What the server reports about a device it lists.</summary>
+    private static void ApplyExport(UsbDevice d, UsbIpExported e)
+    {
+        d.SysPath = e.Path; d.Speed = e.Speed;
+        d.InterfaceClass = e.Interfaces.Count > 0 ? e.Interfaces[0].Class : e.Class;
+        d.InterfaceSubClass = e.Interfaces.Count > 0 ? e.Interfaces[0].SubClass : e.SubClass;
+        d.InterfaceProtocol = e.Interfaces.Count > 0 ? e.Interfaces[0].Protocol : e.Protocol;
+        d.NumPorts = e.Interfaces.Count;
+        d.Interfaces = InterfacesText(e);
+    }
+
+    /// <summary>Sets the interface fields from text like "ff/ff/ff, 08/06/50".</summary>
+    private static void ApplyInterfaces(UsbDevice d, string text)
+    {
+        var list = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.Split('/')).Where(p => p.Length == 3).Select(p => (c: Convert.ToInt32(p[0], 16), s: Convert.ToInt32(p[1], 16), p: Convert.ToInt32(p[2], 16))).ToList();
+        if (list.Count == 0) return;
+        d.Interfaces = text; d.NumPorts = list.Count;
+        d.InterfaceClass = list[0].c; d.InterfaceSubClass = list[0].s; d.InterfaceProtocol = list[0].p;
+    }
+
+    /// <summary>"High Speed(480Mbps)" as printed by usbip.exe → the protocol's speed number (0 if unknown).</summary>
+    private static int SpeedFromText(string text)
+    {
+        if (text.Contains("Low", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (text.Contains("Full", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (text.Contains("High", StringComparison.OrdinalIgnoreCase)) return 3;
+        if (text.Contains("Wireless", StringComparison.OrdinalIgnoreCase)) return 4;
+        if (text.Contains("Super", StringComparison.OrdinalIgnoreCase)) return text.Contains("Plus", StringComparison.OrdinalIgnoreCase) || text.Contains("10000") ? 6 : 5;
+        return 0;
     }
 
     /// <summary>Forgets what was read from a device (it is read again the next time the device is attached).</summary>
