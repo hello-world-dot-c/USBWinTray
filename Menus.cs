@@ -57,7 +57,7 @@ public static class Menus
         Item("Forget device…", async () =>
         {
             var what = d.IsUsbIp
-                ? "stop using it, and remove its custom name and the name and serial number read from it"
+                ? "stop using it, clear its auto-use settings, and remove its custom name and the name and serial number read from it"
                 : "stop using it, clear its auto-use settings and remove its custom name";
             if (Dialogs.Message($"Forget \"{d.DisplayName}\"?\n\nThis will {what}. The device itself stays on the server.",
                     "Forget device", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
@@ -66,12 +66,18 @@ public static class Menus
 
     // ---- USB/IP ----------------------------------------------------------------------------------------------------------
 
+    private static bool HasAuto(UsbDevice d, string mode) => d.AutoUse.Split(',').Contains(mode);
+
     private static ToolStripItem[] UsbIpDevice(Controller c, UsbDevice d)
     {
         var server = c.ServerOf(d);
         return new ToolStripItem[]
         {
             Item(d.InUseByMe ? "Stop using this device" : "Use this device", () => c.ToggleDeviceAsync(d)),
+            new ToolStripSeparator(),
+            Item("Auto-use this device (any port)", () => c.ToggleUsbIpAutoUseAsync(d, "device"), HasAuto(d, "device")),
+            Item("Auto-use this device on this port", () => c.ToggleUsbIpAutoUseAsync(d, "devicePort"), HasAuto(d, "devicePort")),
+            Item("Auto-use any device on this port", () => c.ToggleUsbIpAutoUseAsync(d, "port"), HasAuto(d, "port")),
             new ToolStripSeparator(),
             Item("Device info…", () => { Dialogs.Text(d.DisplayName, UsbIpDeviceInfo(d, server)); return Task.CompletedTask; }),
             Item("Rename device…", async () =>
@@ -81,8 +87,6 @@ public static class Menus
                 if (n != null) await c.RenameUsbIpDeviceAsync(server, d, n);
             }),
             RemoveDevice(c, d),
-            new ToolStripSeparator(),
-            Item("Copy bus ID", () => { Clipboard.SetText(d.BusId); return Task.CompletedTask; }),
         };
     }
 
@@ -102,6 +106,7 @@ public static class Menus
         if (d.Speed > 0) lines.Add("Speed:       " + UsbIp.SpeedText(d.Speed));
         if (d.Interfaces.Length > 0) lines.Add("Interfaces:  " + d.Interfaces + "  (class/subclass/protocol)");
         if (d.ComPort.Length > 0) lines.Add("COM port:    " + d.ComPort);
+        if (d.AutoUseEnabled) lines.Add("Auto-use:    " + string.Join(", ", d.AutoUse.Split(',').Select(m => m switch { "device" => "this device (any port)", "devicePort" => "this device on this port", "port" => "any device on this port", _ => m })));
         lines.Add("State:       " + (d.InUseByMe ? "attached to this PC" + (d.HubPort > 0 ? $" (USB/IP port {d.HubPort})" : "") : "available"));
         if (!d.NameFromDevice)
             lines.Add("\nThe server only reports ids. The device's own name and serial number are read from it once it has been attached.");

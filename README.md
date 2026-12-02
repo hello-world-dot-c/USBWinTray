@@ -124,7 +124,7 @@ unusual, use *Tools → Locate VirtualHere client…* or *Locate usbip.exe…*. 
 | Use or release a device | Left-click the tray icon → device → *Use this device* / *Stop using this device* |
 | Add a USB/IP server | Tray menu → *Tools → Specify servers…* (or *Add a server…* while the list is empty): type its address (`host` or `host:3240`), choose *USB/IP*, *Add* |
 | Add a VirtualHere server by address | The same dialog, choose *VirtualHere* (VirtualHere also finds servers on its own with auto-find) |
-| Have a VirtualHere device connect automatically | Device menu → *Auto-use this device (any port / on this port)*, or *Auto-use any device on this port* |
+| Have a device connect automatically | Device menu → *Auto-use this device (any port / on this port)*, or *Auto-use any device on this port*. For VirtualHere devices the VirtualHere client does it; for USB/IP devices this app does (a server's port is the bus id of the socket, like `1-1.4`). It attaches the device when it shows up and is free, and does not undo a manual *Stop using* until the device reappears |
 | Use every free device of a server | Click the server → *Use all devices on this server* |
 | See details of all devices | Server menu → *All device info (table)…* |
 | Get a USB/IP device's real name and serial number | Automatic: USB/IP servers only tell vendor and product ids, so the first time a device is attached its string descriptors (manufacturer, product, serial number) are read from it. It is named like VirtualHere names it and keeps that name after it is detached |

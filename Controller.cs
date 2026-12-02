@@ -16,6 +16,7 @@ public sealed class Settings
     public List<UsbIpServerConfig> UsbIpServers { get; set; } = new();
     public Dictionary<string, string> UsbIpNames { get; set; } = new();     // device nicknames: "usbip:host:port/busid" -> name
     public Dictionary<string, UsbDescriptorInfo> UsbIpDevices { get; set; } = new();    // what attached devices reported about themselves, same keys
+    public List<UsbIpAutoUseRule> UsbIpAutoUse { get; set; } = new();     // auto-use settings of USB/IP devices (VirtualHere keeps its own)
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray", "settings.json");
@@ -266,6 +267,7 @@ public sealed class Controller
         if (!IpMonitor.Ready) return;
         DeviceLog.NoteUsbIp(IpMonitor.Servers);
         Publish();
+        await AutoUseUsbIpAsync();
     }
 
     // ---- keeping the client alive --------------------------------------------------------
@@ -514,10 +516,65 @@ public sealed class Controller
         await RefreshUsbIpAsync(force: true);
     }
 
+    // ---- auto-use for USB/IP devices (VirtualHere does this itself; USB/IP does not) -------------------------------------------
+
+    private readonly HashSet<string> _autoTried = new();     // devices already tried since they appeared: a manual detach is not undone
+    private bool _autoBusy;
+
+    /// <summary>Switches one kind of auto-use ("device", "devicePort", "port") on or off for a USB/IP device.</summary>
+    public async Task ToggleUsbIpAutoUseAsync(UsbDevice shown, string mode)
+    {
+        var server = ServerOf(shown);
+        var d = server?.Devices.FirstOrDefault(x => x.Address == shown.Address) ?? shown;
+        if (Demo)
+        {
+            var modes = d.AutoUse.Split(',', StringSplitOptions.RemoveEmptyEntries).Where(m => m != "not-set").ToList();
+            if (!modes.Remove(mode)) modes.Add(mode);
+            d.AutoUse = modes.Count == 0 ? "not-set" : string.Join(",", UsbIpAutoUse.Modes.Where(modes.Contains));
+            Changed?.Invoke();
+            return;
+        }
+        if (server == null) return;
+        if (Settings.UsbIpAutoUse.RemoveAll(r => r.Mode == mode && UsbIpAutoUse.Matches(r, server.Serial, d)) == 0)
+        {
+            Settings.UsbIpAutoUse.Add(UsbIpAutoUse.Create(mode, server.Serial, d));
+            _autoTried.Remove(d.Address);               // switching it on attaches the device now if it is free
+        }
+        Settings.Save();
+        await RefreshUsbIpAsync(force: true);
+    }
+
+    /// <summary>Attaches every free USB/IP device that has an auto-use setting, once each time it shows up.</summary>
+    private async Task AutoUseUsbIpAsync()
+    {
+        if (_autoBusy || Demo) return;
+        _autoBusy = true;
+        try
+        {
+            var servers = IpMonitor.Servers;
+            var present = servers.SelectMany(s => s.Devices.Select(d => d.Address)).ToHashSet();
+            _autoTried.RemoveWhere(a => !present.Contains(a));      // unplugged, or its server went away: try again when it is back
+            if (IpMonitor.ExePath == null) return;
+            bool any = false;
+            foreach (var s in servers.Where(s => s.Connected))
+                foreach (var d in s.Devices.Where(d => d.State == DeviceState.Available && d.AutoUseEnabled).ToList())
+                {
+                    if (!_autoTried.Add(d.Address)) continue;
+                    any = true;
+                    string error;
+                    try { error = await IpMonitor.AttachAsync(s, d); }
+                    catch (Exception ex) { error = ex.Message; }
+                    if (error.Length > 0) Notify?.Invoke("Could not auto-use " + d.DisplayName, error, true);
+                }
+            if (any) await RefreshUsbIpAsync(force: true);
+        }
+        finally { _autoBusy = false; }
+    }
+
     /// <summary>True if "Forget device" would change anything for this device.</summary>
     public static bool CanRemove(UsbDevice d) =>
         d.State is DeviceState.InUseByMe or DeviceState.Connecting || !string.IsNullOrWhiteSpace(d.Nickname)
-        || (d.IsUsbIp ? d.NameFromDevice : d.AutoUse is "device" or "devicePort" or "port");
+        || (d.IsUsbIp ? d.NameFromDevice || d.AutoUseEnabled : d.AutoUse is "device" or "devicePort" or "port");
 
     /// <summary>
     /// Forgets a device: stops using it, clears its auto-use settings and removes the names given to it (and, for USB/IP, the
@@ -538,6 +595,8 @@ public sealed class Controller
 
         if (d.IsUsbIp)
         {
+            // the auto-use settings go first, or a refresh between the detach and their removal would attach the device again
+            if (server != null) { Settings.UsbIpAutoUse.RemoveAll(r => UsbIpAutoUse.Matches(r, server.Serial, d)); _autoTried.Remove(d.Address); }
             if (d.InUseByMe && await IpMonitor.DetachAsync(d) is { Length: > 0 } error) problems.Add(error);
             if (server != null)
             {

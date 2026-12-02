@@ -18,6 +18,52 @@ public sealed class UsbIpServerConfig
     public string Key => UsbIp.Key(Host, Port);
 }
 
+/// <summary>
+/// One "auto-use" setting of a USB/IP device: the device is attached by this app whenever it is available. VirtualHere keeps
+/// these itself; USB/IP has nothing like it, so they live in this app's settings. The three kinds are the ones VirtualHere offers:
+/// "device" (this device, on any port or server), "devicePort" (this device on this port) and "port" (any device on this port).
+/// A server's port is its bus id, e.g. "1-1.4", which names the physical socket.
+/// </summary>
+public sealed class UsbIpAutoUseRule
+{
+    public string Mode { get; set; } = "";
+    public string ServerKey { get; set; } = "";
+    public string BusId { get; set; } = "";
+    public int VendorId { get; set; }
+    public int ProductId { get; set; }
+    public string Serial { get; set; } = "";
+}
+
+public static class UsbIpAutoUse
+{
+    public static readonly string[] Modes = { "device", "devicePort", "port" };
+
+    // The serial number is only known once a device has been attached, so it only tells two devices apart when both are known.
+    private static bool SameDevice(UsbIpAutoUseRule r, UsbDevice d) =>
+        r.VendorId == d.VendorId && r.ProductId == d.ProductId && (r.Serial.Length == 0 || d.Serial.Length == 0 || r.Serial == d.Serial);
+
+    public static bool Matches(UsbIpAutoUseRule r, string serverKey, UsbDevice d) => r.Mode switch
+    {
+        "device" => SameDevice(r, d),
+        "devicePort" => r.ServerKey == serverKey && r.BusId == d.BusId && SameDevice(r, d),
+        "port" => r.ServerKey == serverKey && r.BusId == d.BusId,
+        _ => false,
+    };
+
+    /// <summary>The kinds of auto-use that apply to a device, as the text a device carries in <see cref="UsbDevice.AutoUse"/>.</summary>
+    public static string TextFor(IEnumerable<UsbIpAutoUseRule> rules, string serverKey, UsbDevice d)
+    {
+        var modes = Modes.Where(m => rules.Any(r => r.Mode == m && Matches(r, serverKey, d))).ToList();
+        return modes.Count == 0 ? "not-set" : string.Join(",", modes);
+    }
+
+    public static UsbIpAutoUseRule Create(string mode, string serverKey, UsbDevice d) => new()
+    {
+        Mode = mode, ServerKey = mode == "device" ? "" : serverKey, BusId = mode == "device" ? "" : d.BusId,
+        VendorId = mode == "port" ? 0 : d.VendorId, ProductId = mode == "port" ? 0 : d.ProductId, Serial = mode == "port" ? "" : d.Serial,
+    };
+}
+
 public static class UsbIp
 {
     public const int DefaultPort = 3240;
@@ -492,6 +538,7 @@ public sealed class UsbIpMonitor
             if (own.Interfaces.Length > 0) ApplyInterfaces(d, own.Interfaces);
         }
         if (_lastExport.TryGetValue(id, out var seen) && seen.VendorId == vid && seen.ProductId == pid) ApplyExport(d, seen);
+        d.AutoUse = UsbIpAutoUse.TextFor(_settings.UsbIpAutoUse, t.Key, d);
         return d;
     }
 
