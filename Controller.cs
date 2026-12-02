@@ -404,8 +404,9 @@ public sealed class Controller
     }
 
     /// <summary>Uses every free device on a server, one after the other, and reports the ones that failed.</summary>
-    public async Task UseAllAsync(UsbServer s)
+    public async Task UseAllAsync(UsbServer shown)
     {
+        var s = Latest(shown);          // the menu may have been built from an older state
         var failed = new List<string>();
         foreach (var d in s.Devices.Where(d => d.State == DeviceState.Available).ToList())
         {
@@ -426,7 +427,7 @@ public sealed class Controller
     /// <summary>Stops using every device in use on a server, or on all servers if none is given.</summary>
     public async Task StopUsingAllAsync(UsbServer? server = null)
     {
-        var servers = server != null ? new[] { server } : State.Servers.ToArray();
+        var servers = server != null ? new[] { Latest(server) } : State.Servers.ToArray();
         var failed = new List<string>();
         foreach (var s in servers)
             foreach (var d in s.Devices.Where(d => d.InUseByMe).ToList())
@@ -443,14 +444,24 @@ public sealed class Controller
         await RefreshUsbIpAsync(force: true);
     }
 
-    public UsbServer? ServerOf(UsbDevice d) => State.Servers.FirstOrDefault(s => s.Devices.Contains(d));
+    // Menus and tree nodes hold the objects of the state they were built from, and every refresh makes new ones. So servers and
+    // devices are matched by what identifies them, never by reference, and actions act on the current state.
+    public UsbServer? ServerOf(UsbDevice d) => State.Servers.FirstOrDefault(s => s.Devices.Any(x => ReferenceEquals(x, d) || x.Address == d.Address));
+
+    private UsbServer Latest(UsbServer s) => State.Servers.FirstOrDefault(x => x.Serial == s.Serial) ?? s;
 
     // ---- USB/IP ----------------------------------------------------------------------------------------------------------
 
     private async Task ToggleUsbIpAsync(UsbDevice d)
     {
         var server = ServerOf(d);
-        if (server == null) return;
+        var current = server?.Devices.FirstOrDefault(x => x.Address == d.Address);
+        if (server == null || current == null)
+        {
+            Notify?.Invoke("Could not use " + d.DisplayName, "The server is not listed any more (it may have stopped answering).", true);
+            return;
+        }
+        d = current;
         bool detach = d.State == DeviceState.InUseByMe;
         string error;
         try { error = detach ? await IpMonitor.DetachAsync(d) : await IpMonitor.AttachAsync(server, d); }

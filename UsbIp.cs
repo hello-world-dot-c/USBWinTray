@@ -355,7 +355,8 @@ public sealed class UsbIpMonitor
             // which server does each attached device belong to?
             var targets = _settings.UsbIpServers
                 .Where(c => c.Host.Trim().Length > 0)
-                .Select(c => new Target(c.Host.Trim(), c.Port, c.Name.Trim(), false)).ToList();
+                .Select(c => new Target(c.Host.Trim(), c.Port, c.Name.Trim(), false))
+                .GroupBy(t => t.Key).Select(g => g.First()).ToList();       // the same address twice (hand-edited settings) counts once
             var attachedBy = new Dictionary<UsbIpAttached, Target>();
             foreach (var a in attached)
             {
