@@ -77,8 +77,8 @@ public sealed class UsbServer
     public string AddressPrefix => Hostname;
     public bool IsUsbIp => Kind == ServerKind.UsbIp;
 
-    /// <summary>The name shown in menus and the tree; USB/IP servers say so, since both kinds are listed together.</summary>
-    public string Title => Kind == ServerKind.UsbIp ? Name + " (USB/IP)" : Name;
+    /// <summary>The name shown in menus, the tree and the log: the server's name and which kind of server it is, since both kinds are listed together.</summary>
+    public string Title => Name + (Kind == ServerKind.UsbIp ? " (USB/IP)" : " (VirtualHere)");
 }
 
 /// <summary>Every server and device known right now, from VirtualHere and USB/IP together.</summary>
