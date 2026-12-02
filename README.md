@@ -129,7 +129,7 @@ unusual, use *Tools → Locate VirtualHere client…* or *Locate usbip.exe…*. 
 | See details of all devices | Server menu → *All device info (table)…* |
 | Get a USB/IP device's real name and serial number | Automatic: USB/IP servers only tell vendor and product ids, so the first time a device is attached its string descriptors (manufacturer, product, serial number) are read from it. It is named like VirtualHere names it and keeps that name after it is detached |
 | Give a device your own name | Device menu → *Rename device…* (empty name resets it) |
-| Forget a device | Device menu → *Forget device*: stops using it, clears its auto-use settings and removes its custom name (USB/IP: also the name and serial read from it) |
+| Forget a device | Device menu → *Forget device…*: stops using it, clears its auto-use settings and removes its custom name (USB/IP: also the name and serial read from it) |
 | Take a device from someone else | VirtualHere device menu → *Disconnect from user…* (asks first) |
 | Change global options | Tray menu → *Tools* (specify servers, local USB, *VirtualHere client* submenu with auto-find, reverse lookup, licences, …); in the Device Manager, right-click *USB Servers* for the same list |
 | Get the classic tree view | Double-click the tray icon, or tray menu → *Device Manager…* |
