@@ -204,7 +204,7 @@ The installer ends up in `installer\output\`. The publish step is framework-depe
 ## Notes
 
 - The Device Manager and the device tables remember where you put them, how big they are, the log splitter, column widths and sort order, across closing and re-opening them. This is kept in memory only: a restart of the app starts from the defaults again.
-- Settings (including your USB/IP servers and device nicknames) live in `%APPDATA%\USBWinTray\settings.json`; the last
+- Settings (including your USB/IP servers, device nicknames, auto-use settings and where you left the Device Manager window: position, size and divider, which are ignored if that spot is no longer on a screen) live in `%APPDATA%\USBWinTray\settings.json`; the last
   unexpected error is written to `last-error.txt` next to it.
 - Uninstalling removes USB WinTray only. The VirtualHere client it started keeps running, so your connected devices
   stay connected; devices attached through usbip-win2 stay attached as well.

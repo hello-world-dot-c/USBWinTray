@@ -6,6 +6,17 @@ using Timer = System.Windows.Forms.Timer;
 
 namespace USBWinTray;
 
+/// <summary>Position, size (in 96-dpi units, so it survives a change of display scaling), divider and state of the Device Manager window.</summary>
+public sealed class ManagerLayout
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public double Width { get; set; }
+    public double Height { get; set; }
+    public double LogShare { get; set; } = 1.0 / 3;       // the log's share of the height below the tree
+    public bool Maximized { get; set; }
+}
+
 public sealed class Settings
 {
     public string? ClientPath { get; set; }
@@ -17,6 +28,7 @@ public sealed class Settings
     public Dictionary<string, string> UsbIpNames { get; set; } = new();     // device nicknames: "usbip:host:port/busid" -> name
     public Dictionary<string, UsbDescriptorInfo> UsbIpDevices { get; set; } = new();    // what attached devices reported about themselves, same keys
     public List<UsbIpAutoUseRule> UsbIpAutoUse { get; set; } = new();     // auto-use settings of USB/IP devices (VirtualHere keeps its own)
+    public ManagerLayout? ManagerWindow { get; set; }        // where the Device Manager was last, kept across starts
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "USBWinTray", "settings.json");

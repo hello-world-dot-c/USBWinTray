@@ -49,6 +49,7 @@ public sealed class ManagerForm : DpiForm
     public ManagerForm(Controller c)
     {
         _c = c;
+        if (c.Settings.ManagerWindow is { } saved) _logShare = Math.Clamp(saved.LogShare, 0.1, 0.8);
         Text = "Device Manager";
         FormBorderStyle = FormBorderStyle.Sizable;
         StartPosition = FormStartPosition.Manual;
@@ -144,7 +145,9 @@ public sealed class ManagerForm : DpiForm
         _log.Margin = Padding.Empty;
         _splitter.Dock = DockStyle.Bottom;
         _splitter.Height = 6;
-        _splitter.SplitterMoved += (_, _) => { if (!_placingLog) _logShare = LogShare(); };
+        _splitter.SplitterMoved += (_, _) => { if (!_placingLog) { _logShare = LogShare(); SaveLayout(); } };
+        ResizeEnd += (_, _) => SaveLayout();                 // after the user has moved or resized the window
+        Resize += (_, _) => { if (WindowState != _lastState) { _lastState = WindowState; SaveLayout(); } };      // maximized or restored
         _body.Dock = DockStyle.Fill;
         _body.Margin = Padding.Empty;
         _body.Resize += (_, _) => PlaceLog();       // the log keeps its share of the height when the window is resized
@@ -180,7 +183,7 @@ public sealed class ManagerForm : DpiForm
                              Math.Max(wa.Top, Math.Min(p.Y - size.Height + margin, wa.Bottom - size.Height)));
     }
 
-    protected override void OnLoad(EventArgs e) { base.OnLoad(e); Place(); }
+    protected override void OnLoad(EventArgs e) { base.OnLoad(e); if (!(_restoredLayout && TryPlaceRemembered())) Place(); }
 
     private bool _placedOnce;
 
@@ -192,6 +195,49 @@ public sealed class ManagerForm : DpiForm
         return Screen.AllScreens.Any(s => { var r = Rectangle.Intersect(s.WorkingArea, bar); return r.Width >= 60 && r.Height >= 10; });
     }
 
+    private bool _restoredLayout;
+    private FormWindowState _lastState = FormWindowState.Normal;
+
+    /// <summary>
+    /// Takes the position, size and maximized state saved by an earlier run. False (so the default placement is used) if there is
+    /// none, or if the saved spot would not be visible any more because the monitors changed. A window that is still mostly on a
+    /// screen is moved fully inside that screen, and one that is too big for it is shrunk.
+    /// </summary>
+    private bool TryPlaceRemembered()
+    {
+        var l = _c.Settings.ManagerWindow;
+        if (l == null || l.Width < 100 || l.Height < 100 || l.Width > 20000 || l.Height > 20000) return false;
+        var at = new Point(l.X + Px(96, 60), l.Y + Px(96, 10));                     // a point of the title bar
+        if (!Screen.AllScreens.Any(s => s.WorkingArea.Contains(at))) return false;
+        var wa = Screen.FromPoint(at).WorkingArea;
+        int dpi = Icons.DpiAt(at);                                                   // the DPI of the monitor it will be on now
+        var size = new Size(Math.Min(Px(dpi, (int)Math.Round(l.Width)), wa.Width), Math.Min(Px(dpi, (int)Math.Round(l.Height)), wa.Height));
+        var shown = Rectangle.Intersect(new Rectangle(l.X, l.Y, size.Width, size.Height), wa);
+        if ((long)shown.Width * shown.Height * 2 < (long)size.Width * size.Height) return false;     // less than half of it would be visible
+        MinimumSize = new Size(Math.Min(Px(dpi, 336), size.Width), Math.Min(Px(dpi, 360), size.Height));
+        Size = size;
+        Location = new Point(Math.Max(wa.Left, Math.Min(l.X, wa.Right - size.Width)), Math.Max(wa.Top, Math.Min(l.Y, wa.Bottom - size.Height)));
+        return true;
+    }
+
+    /// <summary>Remembers position, size, divider and maximized state for the next start of the program.</summary>
+    private void SaveLayout()
+    {
+        if (!_placedOnce || !IsHandleCreated || WindowDpi <= 0 || WindowState == FormWindowState.Minimized && !Visible) return;
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        double k = 96.0 / WindowDpi;
+        var now = new ManagerLayout
+        {
+            X = b.X, Y = b.Y, Width = Math.Round(b.Width * k, 1), Height = Math.Round(b.Height * k, 1),
+            LogShare = Math.Round(_logShare, 4), Maximized = WindowState == FormWindowState.Maximized,
+        };
+        var old = _c.Settings.ManagerWindow;
+        if (old != null && old.X == now.X && old.Y == now.Y && old.Width == now.Width && old.Height == now.Height
+            && old.LogShare == now.LogShare && old.Maximized == now.Maximized) return;
+        _c.Settings.ManagerWindow = now;
+        _c.Settings.Save();
+    }
+
     public void ShowAndActivate()
     {
         Rebuild();
@@ -201,10 +247,12 @@ public sealed class ManagerForm : DpiForm
         {
             // Position and size are placed near the click only the first time. After that the window comes back where the
             // user left it (it is hidden, not destroyed, when closed), unless that spot is no longer on any screen.
-            if (!_placedOnce || !TitleBarOnScreen()) Place();
+            if (!_placedOnce) { _restoredLayout = TryPlaceRemembered(); if (!_restoredLayout) Place(); }
+            else if (!TitleBarOnScreen()) { _restoredLayout = false; Place(); }
             _placedOnce = true;
             HideUntilSettled();
             Show();
+            if (_restoredLayout && _c.Settings.ManagerWindow is { Maximized: true }) WindowState = FormWindowState.Maximized;
         }
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
@@ -215,6 +263,7 @@ public sealed class ManagerForm : DpiForm
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        SaveLayout();
         if (!_forceClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
         _c.Changed -= Rebuild;
         _c.LocalChanged -= Rebuild;
