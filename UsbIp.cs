@@ -393,7 +393,9 @@ public sealed class UsbIpMonitor
 
             if (exe != null) await LookUpNamesAsync(exe, targets);
 
-            Servers = targets.Select(t => Build(t, attachedBy.Where(kv => kv.Value == t).Select(kv => kv.Key).ToList())).ToList();
+            // A server is only listed while it can be talked to (even if it exports no devices), or while a device of it is attached.
+            Servers = targets.Select(t => Build(t, attachedBy.Where(kv => kv.Value == t).Select(kv => kv.Key).ToList()))
+                .Where(s => s.Connected || s.Devices.Any(d => d.InUseByMe)).ToList();
             Ready = true;
         }
     }

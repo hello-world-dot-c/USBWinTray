@@ -130,9 +130,10 @@ public static class Dialogs
         dlg.ShowDialog();
     }
 
-    private sealed record ServerEntry(ServerKind Kind, string Address, string Key)
+    private sealed record ServerEntry(ServerKind Kind, string Address, string Key, bool Unreachable = false)
     {
-        public override string ToString() => $"{Address}    –  {(Kind == ServerKind.UsbIp ? "USB/IP" : "VirtualHere")}";
+        public override string ToString() =>
+            $"{Address}    –  {(Kind == ServerKind.UsbIp ? "USB/IP" : "VirtualHere")}{(Unreachable ? "  (not reachable, so not shown)" : "")}";
     }
 
     /// <summary>
@@ -148,7 +149,8 @@ public static class Dialogs
         {
             list!.Items.Clear();
             foreach (var s in c.Settings.UsbIpServers)
-                list.Items.Add(new ServerEntry(ServerKind.UsbIp, s.Port == UsbIp.DefaultPort ? s.Host : $"{s.Host}:{s.Port}", s.Key));
+                list.Items.Add(new ServerEntry(ServerKind.UsbIp, s.Port == UsbIp.DefaultPort ? s.Host : $"{s.Host}:{s.Port}", s.Key,
+                    Unreachable: !Controller.Demo && !c.State.Servers.Any(x => x.Serial == s.Key)));
             if (c.VhOnline)
             {
                 var text = await c.Client.ManualHubListAsync();
