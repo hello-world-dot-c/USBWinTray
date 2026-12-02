@@ -136,6 +136,14 @@ public static class Dialogs
             $"{Address}    –  {(Kind == ServerKind.UsbIp ? "USB/IP" : "VirtualHere")}{(Unreachable ? "  (not reachable, so not shown)" : "")}";
     }
 
+    /// <summary>"host" → "host:7575", so every entry of the list shows its port (an address that has one is kept).</summary>
+    private static string WithPort(string address, int defaultPort)
+    {
+        var a = address.Trim();
+        if (a.Length == 0 || a.StartsWith('[') || a.IndexOf(':') != a.LastIndexOf(':')) return a;      // IPv6 forms are left alone
+        return a.Contains(':') ? a : $"{a}:{defaultPort}";
+    }
+
     /// <summary>
     /// "Specify Servers": the servers added by hand, of both kinds. VirtualHere servers are kept by the VirtualHere client
     /// (MANUAL HUB ADD/REMOVE), USB/IP servers by this app, which cannot discover them by itself.
@@ -149,13 +157,13 @@ public static class Dialogs
         {
             list!.Items.Clear();
             foreach (var s in c.Settings.UsbIpServers)
-                list.Items.Add(new ServerEntry(ServerKind.UsbIp, s.Port == UsbIp.DefaultPort ? s.Host : $"{s.Host}:{s.Port}", s.Key,
+                list.Items.Add(new ServerEntry(ServerKind.UsbIp, s.Host.Contains(':') ? $"[{s.Host}]:{s.Port}" : $"{s.Host}:{s.Port}", s.Key,
                     Unreachable: !Controller.Demo && !c.State.Servers.Any(x => x.Serial == s.Key)));
             if (c.VhOnline)
             {
                 var text = await c.Client.ManualHubListAsync();
                 foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    list.Items.Add(new ServerEntry(ServerKind.VirtualHere, line, line));
+                    list.Items.Add(new ServerEntry(ServerKind.VirtualHere, WithPort(line, 7575), line));
             }
         }
         using var dlg = Make("Specify Servers", (f, U) =>

@@ -200,6 +200,7 @@ public sealed class Controller
             _vh = VhClient.ParseState(DemoData.Xml());
             _vh.AutoFind = true;
             _demoIp = DemoData.UsbIpServers();
+            Settings.UsbIpServers.Clear(); Settings.UsbIpNames.Clear(); Settings.UsbIpDevices.Clear();       // demo shows made-up data only, never your own servers
             Settings.UsbIpServers.Add(new UsbIpServerConfig { Host = "192.168.1.121", Name = "garage-pi" });    // in memory: demo never saves
             DeviceLog.NoteVh(_vh);
             DeviceLog.NoteUsbIp(_demoIp);
