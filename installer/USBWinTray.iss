@@ -3,7 +3,7 @@
 
 #define AppName "USB WinTray"
 #define AppSlug "USBWinTray"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppExe "USBWinTray.exe"
 
 [Setup]
