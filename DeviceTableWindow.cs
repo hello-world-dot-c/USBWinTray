@@ -30,10 +30,10 @@ public sealed class DeviceTableWindow : DpiForm
         new(title + " – devices", LocalColumns, LocalRows(LocalUsb.DevicesBelow(below)));
 
     private static readonly string[] ServerColumns =
-        { "Device", "Vendor", "Product", "Vendor ID", "Product ID", "Serial", "Address", "In use by", "COM port", "Auto-use" };
+        { "Device", "Vendor", "Product", "Vendor ID", "Product ID", "Serial", "Address", "In use by", "COM ports", "Auto-use" };
 
     private static readonly string[] LocalColumns =
-        { "Device", "Vendor", "Vendor ID", "Product ID", "Serial", "Connected to", "Port", "Interfaces", "COM port", "Driver", "Status", "Instance ID" };
+        { "Device", "Vendor", "Vendor ID", "Product ID", "Serial", "Connected to", "Port", "Interfaces", "COM ports", "Driver", "Status", "Instance ID" };
 
     private static readonly string[] UsbIpColumns =
         { "Device", "Vendor", "Product", "Vendor ID", "Product ID", "Bus ID", "Speed", "Interfaces", "In use by", "Path on server" };

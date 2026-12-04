@@ -105,7 +105,7 @@ public static class Menus
         };
         if (d.Speed > 0) lines.Add("Speed:       " + UsbIp.SpeedText(d.Speed));
         if (d.Interfaces.Length > 0) lines.Add("Interfaces:  " + d.Interfaces + "  (class/subclass/protocol)");
-        if (d.ComPort.Length > 0) lines.Add("COM port:    " + d.ComPort);
+        if (d.ComPort.Length > 0) lines.Add((d.ComPort.Contains(',') ? "COM ports:   " : "COM port:    ") + d.ComPort);
         if (d.AutoUseEnabled) lines.Add("Auto-use:    " + string.Join(", ", d.AutoUse.Split(',').Select(m => m switch { "device" => "this device (any port)", "devicePort" => "this device on this port", "port" => "any device on this port", _ => m })));
         lines.Add("State:       " + (d.InUseByMe ? "attached to this PC" + (d.HubPort > 0 ? $" (USB/IP port {d.HubPort})" : "") : "available"));
         if (!d.NameFromDevice)

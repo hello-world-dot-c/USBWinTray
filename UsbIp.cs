@@ -586,7 +586,7 @@ public sealed class UsbIpMonitor
                     changed = true;
                 }
             }
-            else if (st.Verified && st.Com.Length == 0 && st.ComTries < MaxComTries)       // the driver may name the COM port a little later
+            else if (st.Verified && st.ComTries < MaxComTries)       // the driver sets its COM ports up one after the other, so look again for a while
             {
                 st.ComTries++;
                 st.Com = await Task.Run(() => UsbDescriptors.FindComPort(a.VendorId, a.ProductId, a.Port));

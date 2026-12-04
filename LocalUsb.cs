@@ -110,7 +110,7 @@ public static class LocalUsb
     private static (string classes, string com) Describe(uint dn)
     {
         var classes = new SortedSet<string>();
-        string com = "";
+        var ports = new List<string>();      // a device can provide several (an ST-Link has two virtual COM ports)
         void Visit(uint n, int depth)
         {
             foreach (var c in Cm.Children(n))
@@ -120,19 +120,17 @@ public static class LocalUsb
                 if (id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) && !isInterface) continue;   // a hub's child device, not ours
                 var cls = Cm.Prop(c, Cm.CLASS);
                 if (cls.Length > 0 && !cls.Equals("USB", StringComparison.OrdinalIgnoreCase)) classes.Add(cls);
-                if (com.Length == 0)
-                {
-                    var m = Regex.Match(Cm.Prop(c, Cm.FRIENDLY), @"\((COM\d+)\)");
-                    if (m.Success) com = m.Groups[1].Value;
-                }
+                var m = Regex.Match(Cm.Prop(c, Cm.FRIENDLY), @"\((COM\d+)\)");
+                if (m.Success && !ports.Contains(m.Groups[1].Value)) ports.Add(m.Groups[1].Value);
                 if (depth < 3) Visit(c, depth + 1);
             }
         }
         Visit(dn, 0);
-        return (string.Join(", ", classes), com);
+        // in numeric order, "COM24, COM25"
+        return (string.Join(", ", classes), string.Join(", ", ports.OrderBy(p => int.Parse(p[3..]))));
     }
 
-    /// <summary>The COM port a device (given as a device node) provides, or an empty string.</summary>
+    /// <summary>The COM ports a device (given as a device node) provides, e.g. "COM24, COM25", or an empty string.</summary>
     internal static string ComPortOf(uint devNode) => Describe(devNode).com;
 
     private static (int vid, int pid) ParseVidPid(string s)
@@ -187,7 +185,7 @@ public static class LocalUsb
             if (n.Serial.Length > 0) sb.AppendLine($"SERIAL: {n.Serial}");
             sb.AppendLine($"TYPE: {(n.Kind == LocalKind.Hub ? "Hub" : "Device")}");
             if (n.Interfaces.Length > 0) sb.AppendLine($"INTERFACES: {n.Interfaces}");
-            if (n.ComPort.Length > 0) sb.AppendLine($"COM PORT: {n.ComPort}");
+            if (n.ComPort.Length > 0) sb.AppendLine($"{(n.ComPort.Contains(',') ? "COM PORTS" : "COM PORT")}: {n.ComPort}");
             sb.AppendLine($"PORT: {n.Port}" + (n.Parent != null ? $" on {n.Parent.Name}" : ""));
         }
         else sb.AppendLine($"CONTROLLER: {n.Controller}");
